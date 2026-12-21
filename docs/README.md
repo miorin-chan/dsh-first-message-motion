@@ -45,7 +45,7 @@ const cancel = motion.fly({ card, field, sessionId })
 
 ## 升级时核对
 
-以 DSH `0.3.0-rc.4` 为适配基线。以下 `data-*` 标记没有公开约定，改名后插件会静默停止播放。
+以下当前 DSH 的 `data-*` 标记没有公开约定，改名后插件会静默停止播放。
 
 | 标记 | 用途 |
 | --- | --- |

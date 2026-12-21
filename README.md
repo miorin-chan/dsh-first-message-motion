@@ -6,7 +6,6 @@ When you send a message, what you typed travels to the message’s place in the 
 instead of vanishing from one spot and appearing in another.
 The first message of a new conversation takes the whole input box along; later ones lift out of the docked input box.
 
-Requires DeepSeek Harness 0.3.0-rc.4 or a later 0.3.0 release.
 Run `pnpm install` in the checkout to build it, then choose this directory in **Plugins → Add plugin**.
 There is nothing to set up. Turn the plugin off in **Plugins** to return to DSH’s own switch.
 
