@@ -11,7 +11,9 @@
  */
 import { advance, FLIGHT_MS, HOLD_MS, mix, mixBox, ramp, settle, type Box } from '../lib/motion.js'
 
-const SENT = ':is([data-submission-echo], [data-pending-steering], [data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])'
+const BUBBLE = '[data-message-bubble]'
+const PENDING = '[data-submission-echo], [data-pending-steering]'
+const SENT = `:is(${PENDING}, [data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])`
 const MARK = {
   editor: '[data-composer-input]',
   draft: '[data-input-scroll]',
@@ -20,10 +22,10 @@ const MARK = {
   scroller: '[data-conversation-scroll]',
   seat: '[data-composer-seat]',
   /** Pending chat echo or steering bubble; excludes queued rows in the composer dock. */
-  echo: ':is([data-submission-echo], [data-pending-steering]):has([data-message-bubble])',
+  echo: `:is(${PENDING}):has(${BUBBLE})`,
   /** The newest message with a text bubble: the rows are siblings. */
-  message: `${SENT}:not(:has(~ ${SENT})):has([data-message-bubble])`,
-  bubble: '[data-message-bubble]',
+  message: `${SENT}:not(:has(~ ${SENT})):has(${BUBBLE})`,
+  bubble: BUBBLE,
 } as const
 
 const TEXT_STYLES = [
@@ -126,6 +128,19 @@ const wraps = ({ node, lineHeight }: TextLayer): boolean => boxOf(node).height >
 
 const reducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches
 
+/** Docked sends only fly when the new chat echo exists and is already within the scroll area above the toolbar. */
+function canLandDocked(sessionId: string, bottom: number): boolean {
+  const conversation = document.querySelector(conversationOf(sessionId))
+  if (conversation === null || conversation.querySelector(MARK.echo) === null) return false
+  const bubble = conversation.querySelector(`${MARK.message} ${MARK.bubble}`)
+  if (bubble === null) return false
+  const scroller = conversation.querySelector(MARK.scroller)
+  if (scroller === null) return true
+  const box = boxOf(bubble)
+  const view = boxOf(scroller)
+  return box.top < Math.min(view.top + view.height, bottom) && box.top + box.height > view.top
+}
+
 /**
  * Run one visible flight.
  * @param host - layer owned by this plugin.
@@ -201,12 +216,11 @@ ${root} ${MARK.message} { opacity: 0; }`
     // A long message ends under the header and the docked composer, as the real bubble does.
     const view = boxOf(scroller)
     const viewEnd = view.top + view.height
-    const top0 = Math.min(view.top, source.box.top)
     // On the docked card the toolbar stays below the text area, so keep the bottom clip above it.
     const end0 = source.docked
       ? source.box.top + source.box.height
       : Math.max(viewEnd, source.box.top + source.box.height)
-    const clipTop = mix(top0, view.top, progress)
+    const clipTop = mix(Math.min(view.top, source.box.top), view.top, progress)
     const clipEnd = mix(end0, seat === null ? viewEnd : Math.min(viewEnd, boxOf(seat).top), progress)
     host.style.clipPath = `inset(${clipTop - origin.top}px 0 ${origin.top + origin.height - clipEnd}px 0)`
   }
@@ -234,12 +248,6 @@ ${root} ${MARK.message} { opacity: 0; }`
         if (held > HOLD_MS) { stop(); return }
       } else {
         const box = boxOf(bubble)
-        // If smooth scrolling has not brought the new bubble above the composer yet, let DSH scroll it in.
-        if (source.docked && scroller !== null) {
-          const view = boxOf(scroller)
-          const bottom = Math.min(view.top + view.height, source.box.top + source.box.height)
-          if (box.top >= bottom || box.top + box.height <= view.top) { stop(); return }
-        }
         target = { box, surface: surfaceOf(bubble), text: textLayer(bubble, box) }
         words.append(target.text.node)
         // One line reads the same at both ends; wrapped text breaks differently, so it cross-fades.
@@ -290,19 +298,13 @@ export function createFlightDeck(): FlightDeck {
         land(sessionId) {
           if (used || layer === undefined || document.hidden) return
           used = true
-          // Another view can replace the chat; without the new message the newest one is an older one.
-          if (source.docked && document.querySelector(`${conversationOf(sessionId)} ${MARK.echo}`) === null) return
           stopCurrent?.()
-          let finished = false
-          let own: (() => void) | undefined
-          own = launch(layer, card, source, sessionId, () => {
-            finished = true
-            if (own !== undefined && stopCurrent === own) stopCurrent = undefined
+          if (source.docked && !canLandDocked(sessionId, source.box.top + source.box.height)) return
+          const own = launch(layer, card, source, sessionId, () => {
+            if (stopCurrent === own) stopCurrent = undefined
           })
-          if (!finished) {
-            stop = own
-            stopCurrent = own
-          }
+          stop = own
+          stopCurrent = own
         },
         cancel() {
           used = true
