@@ -71,10 +71,17 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
   const Layer = slots.get('shell.overlay')
   const Probe = slots.get('conversation.input.overlay')
   const message = (kind, rect, key = kind) => createElement('div', {
-    key, ...(kind === 'echo' ? { 'data-submission-echo': '' } : { 'data-chat-flow-kind': 'user' }),
+    key,
+    ...(kind === 'echo'
+      ? { 'data-submission-echo': '' }
+      : kind === 'pending-steering'
+        ? { 'data-pending-steering': '' }
+        : { 'data-chat-flow-kind': kind === 'steering' ? 'steering' : 'user' }),
   }, createElement('div', { 'data-message-bubble': '', 'data-rect': rect.join() }, text),
   createElement('time', null, '02:28'))
-  function Page({ blank = true, phase = 'plain', submissions = [], bubble, earlier = false, away = false }) {
+  function Page({
+    blank = true, phase = 'plain', submissions = [], bubble, earlier = false, away = false, queuedEcho = false,
+  }) {
     const session = { blank, pendingSubmissions: submissions }
     return createElement('main', null,
       createElement(Layer),
@@ -86,6 +93,7 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
         earlier && message('node', [900, 20, 140, 42], 'earlier'),
         bubble && message(bubble.kind, bubble.rect ?? BUBBLE),
         createElement('div', { 'data-composer-seat': '', 'data-rect': '280,620,860,130' },
+          queuedEcho && createElement('ul', null, createElement('li', { 'data-submission-echo': '' }, 'Queued')),
           createElement('div', { 'data-composer-card': '', 'data-rect': CARD.join() },
             createElement('div', { 'data-input-scroll': '', 'data-rect': '300,408,696,36' },
               createElement('div', { 'data-composer-input': '', 'data-rect': '316,414,668,24' }, blank || phase === 'sending' ? text : '')),
@@ -218,13 +226,26 @@ test('sends that open no message, and other surfaces, stay untouched', () => {
 test('a later message leaves the text area and covers only its own bubble', () => {
   for (const placement of ['transcript', 'steering']) {
     page = mount()
-    page.render({ blank: false, earlier: true, phase: 'sending' })
-    page.render({ blank: false, earlier: true, submissions: [{ placement }], bubble: { kind: 'echo' } })
+    page.render({ blank: false, earlier: true, phase: 'sending', queuedEcho: true })
+    page.render({
+      blank: false, earlier: true, queuedEcho: true, submissions: [{ placement }], bubble: { kind: 'echo' },
+    })
     assert.equal(ghost().style.transform, 'translate(300px, 408px)', placement)
     assert.equal(ghost().style.height, '36px')
+    // The layer bottom clip starts at the text area's bottom (444), never below into the composer toolbar.
+    assert.equal($('.dsh-fmm-layer').style.clipPath, 'inset(76px 0 -444px 0)')
+    assert.equal(getComputedStyle($('li[data-submission-echo]')).opacity, '', 'queued dock row stays visible')
     const opacities = () => [...document.querySelectorAll('[data-message-bubble]')].map(item => getComputedStyle(item).opacity)
     assert.deepEqual(opacities(), ['', '0'], 'the earlier message stays visible')
-    page.render({ blank: false, earlier: true, bubble: { kind: 'node' } })
+    if (placement === 'steering') {
+      // Steering can move from local echo to pending-steering before landing as a stored steering node.
+      page.render({ blank: false, earlier: true, queuedEcho: true, bubble: { kind: 'pending-steering' } })
+      assert.deepEqual(opacities(), ['', '0'], 'pending steering stays covered')
+    }
+    page.render({
+      blank: false, earlier: true, queuedEcho: true, bubble: { kind: placement === 'steering' ? 'steering' : 'node' },
+    })
+    assert.deepEqual(opacities(), ['', '0'])
     for (let step = 0; step < 60 && ghost(); step++) frame()
     assert.equal(ghost(), null)
     assert.deepEqual(opacities(), ['', ''])
@@ -234,12 +255,21 @@ test('a later message leaves the text area and covers only its own bubble', () =
   page = undefined
 })
 
-test('a later message that is queued, or sent while another view covers the chat, does not fly', () => {
-  for (const placement of ['queued', 'transcript']) {
+test('a later message that is queued, off-screen below, or sent while another view covers the chat does not fly', () => {
+  for (const scenario of [
+    { name: 'queued', submissions: [{ placement: 'queued' }], queuedEcho: true },
+    { name: 'other-view-with-queue-echo', submissions: [{ placement: 'transcript' }], queuedEcho: true },
+    { name: 'offscreen-below', submissions: [{ placement: 'transcript' }], bubble: { kind: 'echo', rect: [860, 820, 180, 42] } },
+    { name: 'offscreen-above', submissions: [{ placement: 'transcript' }], bubble: { kind: 'echo', rect: [860, 10, 180, 42] } },
+  ]) {
     page = mount()
-    page.render({ blank: false, earlier: true, phase: 'sending' })
-    page.render({ blank: false, earlier: true, submissions: [{ placement }] })
-    assert.equal(ghost(), null, placement)
+    page.render({ blank: false, earlier: true, phase: 'sending', queuedEcho: scenario.queuedEcho })
+    page.render({
+      blank: false, earlier: true, queuedEcho: scenario.queuedEcho, submissions: scenario.submissions, bubble: scenario.bubble,
+    })
+    assert.equal(ghost(), null, scenario.name)
+    assert.equal(frames.length, 0, scenario.name)
+    assert.equal($('.dsh-fmm-layer').childElementCount, 0, scenario.name)
     page.unmount()
     page.unload()
   }
