@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { afterEach, beforeEach, test } from 'node:test'
+import { JSDOM } from 'jsdom'
+
+const require = createRequire(import.meta.url)
+const SESSION = 'session-1'
+const CARD = [300, 400, 700, 120]
+const BUBBLE = [860, 90, 180, 42]
+
+const dom = new JSDOM('<!doctype html><body></body>', { pretendToBeVisual: false })
+const { window } = dom
+for (const name of ['window', 'document', 'HTMLElement', 'Node', 'getComputedStyle']) globalThis[name] = window[name]
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+globalThis.CSS = { escape: value => value }
+
+// jsdom has no layout: elements report the rectangle in `data-rect`.
+const rectOf = element => {
+  const [left, top, width, height] = (element.dataset?.rect ?? '0,0,0,0').split(',').map(Number)
+  return { left, top, width, height }
+}
+window.Element.prototype.getBoundingClientRect = function () { return rectOf(this) }
+window.Range.prototype.getBoundingClientRect = () => ({ height: 24 })
+window.Element.prototype.animate = () => ({})
+Object.defineProperty(window.HTMLElement.prototype, 'innerText', { get() { return this.textContent } })
+let hidden = false
+Object.defineProperty(window.document, 'hidden', { get: () => hidden })
+
+let frames = []
+globalThis.requestAnimationFrame = callback => { frames.push(callback); return callback }
+globalThis.cancelAnimationFrame = callback => { frames = frames.filter(item => item !== callback) }
+let now = 0
+function frame(ms = 16) {
+  now += ms
+  const due = frames
+  frames = []
+  for (const callback of due) callback(now)
+}
+
+let plugin
+window.__ModuleLoader__ = {
+  load(entry) {
+    assert.equal(entry.id, '@miorin/dsh-first-message-motion')
+    plugin = entry.factory(require)
+  },
+}
+await import('../client.js')
+const { act, createElement } = await import('react')
+const { createRoot } = await import('react-dom/client')
+
+const $ = selector => document.querySelector(selector)
+const ghost = () => $('.dsh-fmm-box')
+const bubbleOpacity = () => getComputedStyle($('[data-message-bubble]')).opacity
+
+/** One host page: the shell overlay, the home composer, and the state DSH drives them with. */
+function mount({ variant = 'main', text = 'Hello there', reduced = false } = {}) {
+  globalThis.matchMedia = () => ({ matches: reduced })
+  const slots = new Map()
+  const effects = []
+  plugin.apply({
+    effect(install) { const dispose = install(); effects.push(dispose); return dispose },
+    slots: {
+      inject: (_name, install) => install(),
+      register(options, component) {
+        slots.set(options.name, component)
+        return () => { slots.delete(options.name) }
+      },
+    },
+  })
+  const Layer = slots.get('shell.overlay')
+  const Probe = slots.get('conversation.input.overlay')
+  const message = (kind, rect) => createElement('div', {
+    key: kind, ...(kind === 'echo' ? { 'data-submission-echo': '' } : { 'data-chat-flow-kind': 'user' }),
+  }, createElement('div', { 'data-message-bubble': '', 'data-rect': rect.join() }, text),
+  createElement('time', null, '02:28'))
+  function Page({ blank = true, phase = 'plain', submissions = [], bubble, away = false }) {
+    const session = { blank, pendingSubmissions: submissions }
+    return createElement('main', null,
+      createElement(Layer),
+      createElement('section', {
+        'data-conversation-variant': variant,
+        'data-conversation-session': away ? 'session-2' : SESSION,
+        'data-content-phase': blank ? 'hero' : 'active',
+      }, createElement('div', { 'data-conversation-scroll': '', 'data-rect': '280,76,860,674' },
+        bubble && message(bubble.kind, bubble.rect ?? BUBBLE),
+        createElement('div', { 'data-composer-seat': '', 'data-rect': '280,620,860,130' },
+          createElement('div', { 'data-composer-card': '', 'data-rect': CARD.join() },
+            createElement('div', { 'data-composer-input': '', 'data-rect': '316,414,668,24' }, blank ? text : ''),
+            createElement(Probe, {
+              sessionId: SESSION, useSession: select => select(session), useInput: select => select({ phase }),
+            }))))))
+  }
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const render = props => act(() => { root.render(createElement(Page, props)) })
+  render({})
+  return {
+    slots, render, unload: () => { for (const dispose of effects.splice(0).reverse()) dispose() },
+    unmount: () => { act(() => { root.unmount() }); container.remove() },
+  }
+}
+
+const transcript = [{ placement: 'transcript' }]
+let page
+beforeEach(() => { hidden = false; frames = [] })
+afterEach(() => { page?.unmount(); page?.unload(); page = undefined })
+
+function send(options) {
+  page = mount(options)
+  page.render({ phase: 'sending' })
+  assert.equal(ghost(), null, 'sending alone changes nothing on screen')
+  page.render({ blank: false, submissions: transcript, bubble: { kind: 'echo' } })
+}
+
+test('registers one probe and one layer, and releases both', () => {
+  page = mount()
+  assert.deepEqual([...page.slots.keys()].sort(), ['conversation.input.overlay', 'shell.overlay'])
+  page.unmount()
+  page.unload()
+  assert.equal(page.slots.size, 0)
+  page = undefined
+})
+
+test('the box leaves the card in the accepting commit and covers the message until it lands', () => {
+  send()
+  assert.equal(ghost().style.transform, 'translate(300px, 400px)')
+  assert.equal(ghost().style.width, '700px')
+  assert.equal(bubbleOpacity(), '0')
+  frame()
+  assert.equal(ghost().style.transform, 'translate(300px, 400px)', 'the first painted frame shows the source')
+  frame()
+  assert.notEqual(ghost().style.transform, 'translate(300px, 400px)')
+
+  // The stored message replaces the echo with another element, and the chat has shifted meanwhile.
+  page.render({ blank: false, bubble: { kind: 'node', rect: [860, 102, 180, 42] } })
+  assert.equal(bubbleOpacity(), '0', 'the replacement stays covered')
+  let last
+  for (let step = 0; step < 60 && ghost(); step++) {
+    last = ghost().style.transform
+    assert.equal(bubbleOpacity(), '0')
+    frame()
+  }
+  const [left, top] = last.match(/[\d.]+/gu).map(Number)
+  assert.ok(Math.abs(left - 860) < 2 && Math.abs(top - 102) < 2, `the box meets the message, got ${last}`)
+  assert.equal(ghost(), null)
+  assert.equal(bubbleOpacity(), '', 'the message is visible in the same frame')
+  assert.equal(frames.length, 0)
+  assert.equal($('.dsh-fmm-layer').childElementCount, 0)
+})
+
+test('the box waits for a message that renders later, and gives up when none comes', () => {
+  page = mount()
+  page.render({ phase: 'sending' })
+  page.render({ blank: false, submissions: transcript })
+  for (let step = 0; step < 10; step++) frame()
+  assert.equal(ghost().style.transform, 'translate(300px, 400px)')
+  page.render({ blank: false, bubble: { kind: 'node' } })
+  frame()
+  frame()
+  assert.notEqual(ghost().style.transform, 'translate(300px, 400px)')
+
+  page.unmount()
+  page.unload()
+  page = mount()
+  page.render({ phase: 'sending' })
+  page.render({ blank: false, submissions: transcript })
+  for (let step = 0; step < 120; step++) frame()
+  assert.equal(ghost(), null)
+  assert.equal(frames.length, 0)
+})
+
+test('leaving the conversation, hiding the page, or unloading ends the flight at once', () => {
+  const endings = {
+    leave: () => { page.render({ blank: false, bubble: { kind: 'node' }, away: true }); frame() },
+    hide: () => { hidden = true; document.dispatchEvent(new window.Event('visibilitychange')) },
+    unload: () => { page.unload() },
+  }
+  for (const [name, end] of Object.entries(endings)) {
+    hidden = false
+    send()
+    frame()
+    frame()
+    assert.ok(ghost(), name)
+    end()
+    assert.equal(ghost(), null, name)
+    assert.equal(frames.length, 0, name)
+    page.unmount()
+    page.unload()
+    page = undefined
+  }
+})
+
+test('sends that open no message, and other surfaces, stay untouched', () => {
+  // A command or a failed send: the composer returns without a transcript echo.
+  page = mount()
+  page.render({ phase: 'sending' })
+  page.render({ phase: 'plain' })
+  assert.equal(ghost(), null)
+  // Selecting another conversation also ends the home state, without anything being sent.
+  page.render({ blank: false, bubble: { kind: 'node' } })
+  assert.equal(ghost(), null)
+  page.unmount()
+  page.unload()
+
+  for (const options of [{ variant: 'embedded' }, { text: ' ' }, { reduced: true }]) {
+    send(options)
+    assert.equal(ghost(), null, JSON.stringify(options))
+    page.unmount()
+    page.unload()
+  }
+  page = undefined
+})
+
+test('a later message in the same conversation does not fly', () => {
+  page = mount()
+  page.render({ blank: false, phase: 'sending', bubble: { kind: 'node' } })
+  page.render({ blank: false, submissions: transcript, bubble: { kind: 'node' } })
+  assert.equal(ghost(), null)
+})

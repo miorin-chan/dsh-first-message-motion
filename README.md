@@ -1,0 +1,16 @@
+# First message motion
+
+[简体中文](README.zh.md)
+
+When you send the first message of a new conversation, the input box travels to the message’s place
+in the chat and turns into its bubble, instead of vanishing from one spot and appearing in another.
+
+Requires DeepSeek Harness 0.3.0-rc.4 or a later 0.3.0 release.
+Run `pnpm install` in the checkout to build it, then choose this directory in **Plugins → Add plugin**.
+There is nothing to set up. Turn the plugin off in **Plugins** to return to DSH’s own switch.
+
+Only messages with text move. Slash commands, attachment-only messages, and later messages appear as before,
+and so does everything when the system asks for reduced motion.
+New conversations started from the ACP Agents home are not covered yet.
+
+[Project documentation](docs/README.md)
