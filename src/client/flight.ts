@@ -42,10 +42,11 @@ export interface FlightDeck {
   attach(layer: HTMLElement): () => void
   /**
    * Capture the card and its text while both are still on screen.
-   * @param source - the home input card.
+   * @param card - the home input card.
+   * @param field - the element inside it that holds the text; the native editor when omitted.
    * @returns the flight, or undefined when there is nothing to move or motion is reduced.
    */
-  begin(source: HTMLElement): Flight | undefined
+  begin(card: HTMLElement, field?: HTMLElement | null): Flight | undefined
   dispose(): void
 }
 
@@ -60,7 +61,7 @@ interface TextLayer {
   /** Text origin relative to its box. */
   readonly left: number
   readonly top: number
-  readonly lines: number
+  readonly lineHeight: number
 }
 
 interface Source {
@@ -83,37 +84,46 @@ function surfaceOf(element: Element): Surface {
   }
 }
 
+/** A form field scrolls its own text and keeps it out of `innerText`. */
+const isField = (element: HTMLElement): element is HTMLTextAreaElement => element.localName === 'textarea'
+const textOf = (element: HTMLElement): string => isField(element) ? element.value : element.innerText
+
 /** Copy the rendered text of `element`; `box` is the surface it sits in. */
 function textLayer(element: HTMLElement, box: Box): TextLayer {
   const style = getComputedStyle(element)
   const outer = boxOf(element)
   const inset = (side: 'Left' | 'Right' | 'Top'): number => parseFloat(style[`padding${side}`]) || 0
-  const range = document.createRange()
-  range.selectNodeContents(element)
+  const width = isField(element) ? element.clientWidth : outer.width
   const node = document.createElement('div')
   node.className = 'dsh-fmm-text'
   for (const name of TEXT_STYLES) node.style[name] = style[name]
-  node.style.width = `${outer.width - inset('Left') - inset('Right')}px`
-  node.textContent = element.innerText.replace(/\n$/u, '')
+  node.style.width = `${width - inset('Left') - inset('Right')}px`
+  node.textContent = textOf(element).replace(/\n$/u, '')
   return {
     node,
     left: outer.left + inset('Left') - box.left,
-    top: outer.top + inset('Top') - box.top,
-    lines: Math.max(1, Math.round(range.getBoundingClientRect().height / (parseFloat(style.lineHeight) || 24))),
+    top: outer.top + inset('Top') - box.top - (isField(element) ? element.scrollTop : 0),
+    lineHeight: parseFloat(style.lineHeight) || 24,
   }
 }
+
+/** Whether a mounted copy takes more than one line. */
+const wraps = ({ node, lineHeight }: TextLayer): boolean => boxOf(node).height > lineHeight * 1.5
 
 const reducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /**
  * Run one visible flight.
  * @param host - layer owned by this plugin.
+ * @param card - the captured card, which can stay on screen until the conversation opens.
  * @param source - capture taken when the message was sent.
  * @param sessionId - Session whose first bubble receives the box.
  * @param ended - called once, when the stand-in is gone.
  * @returns ends the flight at once.
  */
-function launch(host: HTMLElement, source: Source, sessionId: string, ended: () => void): () => void {
+function launch(
+  host: HTMLElement, card: HTMLElement, source: Source, sessionId: string, ended: () => void,
+): () => void {
   const root = `${MARK.conversation}[data-conversation-session="${CSS.escape(sessionId)}"]`
   // Rules rather than inline styles: they also cover the element that replaces the echo. Opacity keeps the
   // real message readable by assistive technology while the stand-in covers it.
@@ -134,6 +144,8 @@ ${root} ${MARK.message} { opacity: 0; }`
   let held = 0
   let elapsed = 0
   let target: Source | undefined
+  let crossFade = false
+  let opened = false
   let seatShown = false
   let done = false
 
@@ -159,16 +171,15 @@ ${root} ${MARK.message} { opacity: 0; }`
       `color-mix(in srgb, ${to.surface.background} ${progress * 100}%, ${source.surface.background})`
     ghost.style.borderRadius = `${mix(source.surface.radius, to.surface.radius, progress)}px`
     ghost.style.setProperty('--dsh-fmm-shadow', source.surface.shadow)
-    ghost.style.setProperty('--dsh-fmm-shadow-opacity', String(1 - progress))
+    // While it waits above the card itself, the card already casts the shadow.
+    ghost.style.setProperty('--dsh-fmm-shadow-opacity', target === undefined && card.isConnected ? '0' : String(1 - progress))
     const left = mix(source.text.left, to.text.left, progress)
     const top = mix(source.text.top, to.text.top, progress)
     source.text.node.style.transform = `translate(${left}px, ${top}px)`
     if (target !== undefined) {
       target.text.node.style.transform = `translate(${left}px, ${top}px)`
-      // One line reads the same at both ends; wrapped text breaks differently, so it cross-fades.
-      const wraps = source.text.lines > 1 || target.text.lines > 1
-      source.text.node.style.opacity = String(wraps ? 1 - ramp(0.1, 0.6, progress) : 0)
-      target.text.node.style.opacity = String(wraps ? ramp(0.2, 0.7, progress) : 1)
+      source.text.node.style.opacity = String(crossFade ? 1 - ramp(0.1, 0.6, progress) : 0)
+      target.text.node.style.opacity = String(crossFade ? ramp(0.2, 0.7, progress) : 1)
     }
     // Attachments, time, and actions belong to the message; they arrive with it.
     messageRule?.style.setProperty('opacity', String(ramp(0.8, 1, progress)))
@@ -192,7 +203,8 @@ ${root} ${MARK.message} { opacity: 0; }`
     const seat = conversation?.querySelector(MARK.seat) ?? null
     const bubble = conversation?.querySelector<HTMLElement>(`${MARK.message} ${MARK.bubble}`) ?? null
     // The reader left this conversation while the message was on its way.
-    if (target !== undefined && conversation === null) { stop(); return }
+    if (opened && conversation === null) { stop(); return }
+    opened = conversation !== null
     if (!seatShown && seat !== null) {
       seatShown = true
       seat.animate([{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }], {
@@ -207,6 +219,8 @@ ${root} ${MARK.message} { opacity: 0; }`
         const box = boxOf(bubble)
         target = { box, surface: surfaceOf(bubble), text: textLayer(bubble, box) }
         words.append(target.text.node)
+        // One line reads the same at both ends; wrapped text breaks differently, so it cross-fades.
+        crossFade = wraps(source.text) || wraps(target.text)
       }
     } else {
       elapsed = advance(elapsed, step)
@@ -237,11 +251,11 @@ export function createFlightDeck(): FlightDeck {
         layer = undefined
       }
     },
-    begin(card) {
-      const editor = card.querySelector<HTMLElement>(MARK.editor)
-      if (layer === undefined || editor === null || editor.innerText.trim() === '' || reducedMotion()) return undefined
+    begin(card, field = card.querySelector<HTMLElement>(MARK.editor)) {
+      if (layer === undefined || field === null || textOf(field).trim() === '' || reducedMotion()) return undefined
       const box = boxOf(card)
-      const source: Source = { box, surface: surfaceOf(card), text: textLayer(editor, box) }
+      if (box.width === 0) return undefined
+      const source: Source = { box, surface: surfaceOf(card), text: textLayer(field, box) }
       let used = false
       let stop: (() => void) | undefined
       return {
@@ -249,7 +263,7 @@ export function createFlightDeck(): FlightDeck {
           if (used || layer === undefined || document.hidden) return
           used = true
           stopCurrent?.()
-          const own = launch(layer, source, sessionId, () => {
+          const own = launch(layer, card, source, sessionId, () => {
             if (stopCurrent === own) stopCurrent = undefined
           })
           stop = own

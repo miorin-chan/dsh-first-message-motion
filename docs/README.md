@@ -20,6 +20,24 @@ DSH 先渲染一个临时气泡（echo），收到正式记录后用另一个元
 
 曲线和插值在[几何模块](../src/lib/motion.ts)中，不依赖页面。
 
+## 供其他首页调用
+
+本插件启用期间提供客户端服务 [`firstMessageMotion`](../src/client/service.ts)，供自带首页的插件使用。
+调用方把它当作可选服务读取，核对 `version === 1`，无需依赖本包。
+
+```ts
+ctx.inject(['firstMessageMotion'], scope => {
+  const motion = scope.get('firstMessageMotion') // { version: 1, fly }
+})
+
+// 消息已被接受、输入框尚未清空时调用，然后再打开会话。
+const cancel = motion.fly({ card, field, sessionId })
+```
+
+`card` 是输入框卡片，`field` 是其中的 `textarea` 或可编辑元素，`sessionId` 是即将打开的 DSH 会话。
+替身框停在卡片原位，直到该会话的首条消息出现。会话不会打开时调用 `cancel()`。
+减少动态效果、文字为空或卡片不可见时，`fly` 不显示任何内容。
+
 ## 升级时核对
 
 以 DSH `0.3.0-rc.4` 为适配基线。以下 `data-*` 标记没有公开约定，改名后插件会静默停止播放。
@@ -42,3 +60,5 @@ DSH 先渲染一个临时气泡（echo），收到正式记录后用另一个元
 覆盖短句、换行的长文、CPU 降速 4 倍、480 像素宽、减少动态效果，以及停用后重新启用，控制台没有错误。
 测试使用无头 Chrome，尚未在桌面版中观察。
 发送失败、带附件的消息和途中切换会话没有在实页中触发，其中发送失败和途中切换会话由单元测试覆盖。
+
+ACP 首页的实页检查由调用方维护，见 `dsh-acp-agents` 的 `fixtures/check-message-motion.mts`。

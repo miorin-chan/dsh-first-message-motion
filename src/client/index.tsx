@@ -3,7 +3,8 @@
  *
  * Two slot entries share one flight deck. The probe sits in the composer card: it captures the card when a
  * blank Session starts sending, and lands the flight once the Host accepted that message. The layer sits in
- * the shell overlay and hosts the moving stand-in. See `flight.ts` for the DSH markers this depends on.
+ * the shell overlay and hosts the moving stand-in. `service.ts` offers the same flight to other home pages.
+ * See `flight.ts` for the DSH markers this depends on.
  */
 import { useLayoutEffect, useRef } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
@@ -14,6 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { createFlightDeck, type Flight, type FlightDeck } from './flight.js'
+import { createService, SERVICE } from './service.js'
 
 const ID = 'dsh-first-message-motion'
 const PROBE_SLOT = 'conversation.input.overlay'
@@ -71,6 +73,7 @@ function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
 export function apply(ctx: Context): void {
   const deck = createFlightDeck()
   ctx.effect(() => () => { deck.dispose() }, `${ID}: flight`)
+  ctx.effect(() => ctx.provide(SERVICE, createService(deck)), `${ID}: service`)
   ctx.effect(() => ctx.slots.inject(LAYER_SLOT, () => ctx.slots.register({
     name: LAYER_SLOT, id: ID,
   }, () => <FlightLayer deck={deck} />)), `${ID}: layer`)

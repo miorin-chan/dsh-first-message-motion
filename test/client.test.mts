@@ -20,7 +20,6 @@ const rectOf = element => {
   return { left, top, width, height }
 }
 window.Element.prototype.getBoundingClientRect = function () { return rectOf(this) }
-window.Range.prototype.getBoundingClientRect = () => ({ height: 24 })
 window.Element.prototype.animate = () => ({})
 Object.defineProperty(window.HTMLElement.prototype, 'innerText', { get() { return this.textContent } })
 let hidden = false
@@ -57,8 +56,10 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
   globalThis.matchMedia = () => ({ matches: reduced })
   const slots = new Map()
   const effects = []
+  const services = new Map()
   plugin.apply({
     effect(install) { const dispose = install(); effects.push(dispose); return dispose },
+    provide(name, value) { services.set(name, value); return () => { services.delete(name) } },
     slots: {
       inject: (_name, install) => install(),
       register(options, component) {
@@ -95,7 +96,7 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
   const render = props => act(() => { root.render(createElement(Page, props)) })
   render({})
   return {
-    slots, render, unload: () => { for (const dispose of effects.splice(0).reverse()) dispose() },
+    slots, services, render, unload: () => { for (const dispose of effects.splice(0).reverse()) dispose() },
     unmount: () => { act(() => { root.unmount() }); container.remove() },
   }
 }
@@ -118,6 +119,7 @@ test('registers one probe and one layer, and releases both', () => {
   page.unmount()
   page.unload()
   assert.equal(page.slots.size, 0)
+  assert.equal(page.services.size, 0)
   page = undefined
 })
 
@@ -216,4 +218,57 @@ test('a later message in the same conversation does not fly', () => {
   page.render({ blank: false, phase: 'sending', bubble: { kind: 'node' } })
   page.render({ blank: false, submissions: transcript, bubble: { kind: 'node' } })
   assert.equal(ghost(), null)
+})
+
+test('another home page can lift its own card, which waits for the conversation to open', () => {
+  page = mount()
+  const { version, fly } = page.services.get('firstMessageMotion')
+  assert.equal(version, 1)
+  const home = document.body.appendChild(document.createElement('div'))
+  home.innerHTML = '<div data-rect="350,410,712,116"><textarea data-rect="350,418,700,52">From another home</textarea></div>'
+  const [card] = home.children
+  const cancel = fly({ card, field: card.firstChild, sessionId: SESSION })
+  assert.equal(ghost().style.transform, 'translate(350px, 410px)')
+  assert.equal($('.dsh-fmm-text').textContent, 'From another home')
+  home.remove()
+  for (let step = 0; step < 5; step++) frame()
+  assert.equal(ghost().style.transform, 'translate(350px, 410px)', 'it holds while the conversation loads')
+  page.render({ blank: false, bubble: { kind: 'node' } })
+  for (let step = 0; step < 60 && ghost(); step++) frame()
+  assert.equal(ghost(), null)
+  assert.equal(bubbleOpacity(), '')
+  cancel()
+})
+
+test('leaving the conversation before its message loads ends the wait', () => {
+  page = mount()
+  page.render({ phase: 'sending' })
+  page.render({ blank: false, submissions: transcript })
+  frame()
+  assert.ok(ghost())
+  page.render({ blank: false, away: true })
+  frame()
+  assert.equal(ghost(), null)
+  assert.equal(frames.length, 0)
+})
+
+test('a cancelled, empty, or invisible request leaves nothing behind', () => {
+  page = mount()
+  const { fly } = page.services.get('firstMessageMotion')
+  const home = document.body.appendChild(document.createElement('div'))
+  const request = (text, rect) => {
+    home.innerHTML = `<div data-rect="${rect}"><textarea>${text}</textarea></div>`
+    return { card: home.firstChild, field: home.querySelector('textarea'), sessionId: SESSION }
+  }
+  const cancel = fly(request('Hello', '350,410,712,116'))
+  assert.ok(ghost())
+  cancel()
+  assert.equal(ghost(), null)
+  assert.equal(frames.length, 0)
+  for (const refused of [request(' ', '350,410,712,116'), request('Hello', '0,0,0,0')]) {
+    const cancelRefused = fly(refused)
+    assert.equal(ghost(), null)
+    cancelRefused()
+  }
+  home.remove()
 })

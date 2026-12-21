@@ -11,6 +11,7 @@ There is nothing to set up. Turn the plugin off in **Plugins** to return to DSHâ
 
 Only messages with text move. Slash commands, attachment-only messages, and later messages appear as before,
 and so does everything when the system asks for reduced motion.
-New conversations started from the ACP Agents home are not covered yet.
+New conversations started from the [ACP Agents](https://github.com/miorin-chan/dsh-acp-agents) home move the same way
+when both plugins are on; either one works without the other.
 
 [Project documentation](docs/README.md)
