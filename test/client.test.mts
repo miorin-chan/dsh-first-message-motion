@@ -70,11 +70,11 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
   })
   const Layer = slots.get('shell.overlay')
   const Probe = slots.get('conversation.input.overlay')
-  const message = (kind, rect) => createElement('div', {
-    key: kind, ...(kind === 'echo' ? { 'data-submission-echo': '' } : { 'data-chat-flow-kind': 'user' }),
+  const message = (kind, rect, key = kind) => createElement('div', {
+    key, ...(kind === 'echo' ? { 'data-submission-echo': '' } : { 'data-chat-flow-kind': 'user' }),
   }, createElement('div', { 'data-message-bubble': '', 'data-rect': rect.join() }, text),
   createElement('time', null, '02:28'))
-  function Page({ blank = true, phase = 'plain', submissions = [], bubble, away = false }) {
+  function Page({ blank = true, phase = 'plain', submissions = [], bubble, earlier = false, away = false }) {
     const session = { blank, pendingSubmissions: submissions }
     return createElement('main', null,
       createElement(Layer),
@@ -83,10 +83,12 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
         'data-conversation-session': away ? 'session-2' : SESSION,
         'data-content-phase': blank ? 'hero' : 'active',
       }, createElement('div', { 'data-conversation-scroll': '', 'data-rect': '280,76,860,674' },
+        earlier && message('node', [900, 20, 140, 42], 'earlier'),
         bubble && message(bubble.kind, bubble.rect ?? BUBBLE),
         createElement('div', { 'data-composer-seat': '', 'data-rect': '280,620,860,130' },
           createElement('div', { 'data-composer-card': '', 'data-rect': CARD.join() },
-            createElement('div', { 'data-composer-input': '', 'data-rect': '316,414,668,24' }, blank ? text : ''),
+            createElement('div', { 'data-input-scroll': '', 'data-rect': '300,408,696,36' },
+              createElement('div', { 'data-composer-input': '', 'data-rect': '316,414,668,24' }, blank || phase === 'sending' ? text : '')),
             createElement(Probe, {
               sessionId: SESSION, useSession: select => select(session), useInput: select => select({ phase }),
             }))))))
@@ -213,11 +215,35 @@ test('sends that open no message, and other surfaces, stay untouched', () => {
   page = undefined
 })
 
-test('a later message in the same conversation does not fly', () => {
-  page = mount()
-  page.render({ blank: false, phase: 'sending', bubble: { kind: 'node' } })
-  page.render({ blank: false, submissions: transcript, bubble: { kind: 'node' } })
-  assert.equal(ghost(), null)
+test('a later message leaves the text area and covers only its own bubble', () => {
+  for (const placement of ['transcript', 'steering']) {
+    page = mount()
+    page.render({ blank: false, earlier: true, phase: 'sending' })
+    page.render({ blank: false, earlier: true, submissions: [{ placement }], bubble: { kind: 'echo' } })
+    assert.equal(ghost().style.transform, 'translate(300px, 408px)', placement)
+    assert.equal(ghost().style.height, '36px')
+    const opacities = () => [...document.querySelectorAll('[data-message-bubble]')].map(item => getComputedStyle(item).opacity)
+    assert.deepEqual(opacities(), ['', '0'], 'the earlier message stays visible')
+    page.render({ blank: false, earlier: true, bubble: { kind: 'node' } })
+    for (let step = 0; step < 60 && ghost(); step++) frame()
+    assert.equal(ghost(), null)
+    assert.deepEqual(opacities(), ['', ''])
+    page.unmount()
+    page.unload()
+  }
+  page = undefined
+})
+
+test('a later message that is queued, or sent while another view covers the chat, does not fly', () => {
+  for (const placement of ['queued', 'transcript']) {
+    page = mount()
+    page.render({ blank: false, earlier: true, phase: 'sending' })
+    page.render({ blank: false, earlier: true, submissions: [{ placement }] })
+    assert.equal(ghost(), null, placement)
+    page.unmount()
+    page.unload()
+  }
+  page = undefined
 })
 
 test('another home page can lift its own card, which waits for the conversation to open', () => {

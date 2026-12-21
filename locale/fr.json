@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Transition du premier message",
-    "description": "Déplace le premier message d’une nouvelle conversation du champ de saisie jusqu’à sa place dans la discussion."
+    "title": "Transition des messages envoyés",
+    "description": "Déplace chaque message envoyé du champ de saisie jusqu’à sa place dans la discussion."
   }
 }

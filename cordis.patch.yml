@@ -1,5 +1,5 @@
 # Activates the bundle. The Host half is inert; the Client half ships through
-# package.json `dsh.client` and carries First message motion.
+# package.json `dsh.client` and carries Sent message motion.
 - insert:
     - id: dsh-first-message-motion
       name: '@miorin/dsh-first-message-motion'

@@ -1,5 +1,5 @@
 /**
- * Moves a stand-in box from the home input card to the first message bubble.
+ * Moves a stand-in box from the composer to the bubble of the message just sent.
  *
  * The stand-in is needed because the bubble cannot carry the motion itself: DSH first renders a local
  * submission echo, then replaces it with the stored message under another React key, which would drop
@@ -11,12 +11,17 @@
  */
 import { advance, FLIGHT_MS, HOLD_MS, mix, mixBox, ramp, settle, type Box } from '../lib/motion.js'
 
+const SENT = ':is([data-submission-echo], [data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])'
 const MARK = {
   editor: '[data-composer-input]',
+  draft: '[data-input-scroll]',
   conversation: '[data-conversation-variant="main"]',
+  docked: '[data-conversation-variant="main"][data-content-phase="active"]',
   scroller: '[data-conversation-scroll]',
   seat: '[data-composer-seat]',
-  message: ':is([data-submission-echo], [data-chat-flow-kind="user"])',
+  echo: '[data-submission-echo]',
+  /** The newest message: the rows are siblings. */
+  message: `${SENT}:not(:has(~ ${SENT}))`,
   bubble: '[data-message-bubble]',
 } as const
 
@@ -27,7 +32,7 @@ const TEXT_STYLES = [
 const SEAT_MS = 240
 
 export interface Flight {
-  /** The message was accepted by this Session: show the stand-in and fly to its first bubble. */
+  /** The message was accepted by this Session: show the stand-in and fly to its newest bubble. */
   land(sessionId: string): void
   /** Drop the flight; a visible stand-in disappears at once. */
   cancel(): void
@@ -42,7 +47,7 @@ export interface FlightDeck {
   attach(layer: HTMLElement): () => void
   /**
    * Capture the card and its text while both are still on screen.
-   * @param card - the home input card.
+   * @param card - the input card, on a home page or docked under a conversation.
    * @param field - the element inside it that holds the text; the native editor when omitted.
    * @returns the flight, or undefined when there is nothing to move or motion is reduced.
    */
@@ -64,11 +69,19 @@ interface TextLayer {
   readonly lineHeight: number
 }
 
-interface Source {
+interface Placed {
   readonly box: Box
   readonly surface: Surface
   readonly text: TextLayer
 }
+
+interface Source extends Placed {
+  /** Sent from the composer under a conversation, which stays in place. */
+  readonly docked: boolean
+}
+
+const conversationOf = (sessionId: string): string =>
+  `${MARK.conversation}[data-conversation-session="${CSS.escape(sessionId)}"]`
 
 function boxOf(element: Element): Box {
   const { left, top, width, height } = element.getBoundingClientRect()
@@ -117,14 +130,14 @@ const reducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce
  * @param host - layer owned by this plugin.
  * @param card - the captured card, which can stay on screen until the conversation opens.
  * @param source - capture taken when the message was sent.
- * @param sessionId - Session whose first bubble receives the box.
+ * @param sessionId - Session whose newest bubble receives the box.
  * @param ended - called once, when the stand-in is gone.
  * @returns ends the flight at once.
  */
 function launch(
   host: HTMLElement, card: HTMLElement, source: Source, sessionId: string, ended: () => void,
 ): () => void {
-  const root = `${MARK.conversation}[data-conversation-session="${CSS.escape(sessionId)}"]`
+  const root = conversationOf(sessionId)
   // Rules rather than inline styles: they also cover the element that replaces the echo. Opacity keeps the
   // real message readable by assistive technology while the stand-in covers it.
   const hide = document.createElement('style')
@@ -143,10 +156,10 @@ ${root} ${MARK.message} { opacity: 0; }`
   let last: number | undefined
   let held = 0
   let elapsed = 0
-  let target: Source | undefined
+  let target: Placed | undefined
   let crossFade = false
   let opened = false
-  let seatShown = false
+  let seatShown = source.docked
   let done = false
 
   const stop = (): void => {
@@ -253,15 +266,22 @@ export function createFlightDeck(): FlightDeck {
     },
     begin(card, field = card.querySelector<HTMLElement>(MARK.editor)) {
       if (layer === undefined || field === null || textOf(field).trim() === '' || reducedMotion()) return undefined
-      const box = boxOf(card)
+      const docked = card.closest(MARK.docked) !== null
+      // The docked card keeps its controls and shadow, so only its text area lifts off.
+      const box = boxOf(docked ? field.closest(MARK.draft) ?? card : card)
       if (box.width === 0) return undefined
-      const source: Source = { box, surface: surfaceOf(card), text: textLayer(field, box) }
+      const surface = surfaceOf(card)
+      const source: Source = {
+        docked, box, surface: docked ? { ...surface, shadow: 'none' } : surface, text: textLayer(field, box),
+      }
       let used = false
       let stop: (() => void) | undefined
       return {
         land(sessionId) {
           if (used || layer === undefined || document.hidden) return
           used = true
+          // Another view can replace the chat; without the new message the newest one is an older one.
+          if (source.docked && document.querySelector(`${conversationOf(sessionId)} ${MARK.echo}`) === null) return
           stopCurrent?.()
           const own = launch(layer, card, source, sessionId, () => {
             if (stopCurrent === own) stopCurrent = undefined

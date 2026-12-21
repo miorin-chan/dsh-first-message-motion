@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Transición del primer mensaje",
-    "description": "Lleva el primer mensaje de una conversación nueva desde el cuadro de entrada hasta su lugar en el chat."
+    "title": "Transición de mensajes enviados",
+    "description": "Lleva cada mensaje enviado desde el cuadro de entrada hasta su lugar en el chat."
   }
 }

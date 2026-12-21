@@ -2,8 +2,8 @@
  * Browser half of `dsh-first-message-motion`.
  *
  * Two slot entries share one flight deck. The probe sits in the composer card: it captures the card when a
- * blank Session starts sending, and lands the flight once the Host accepted that message. The layer sits in
- * the shell overlay and hosts the moving stand-in. `service.ts` offers the same flight to other home pages.
+ * message starts sending, and lands the flight once the Host accepted that message. The layer sits in the
+ * shell overlay and hosts the moving stand-in. `service.ts` offers the same flight to other home pages.
  * See `flight.ts` for the DSH markers this depends on.
  */
 import { useLayoutEffect, useRef } from 'react'
@@ -21,7 +21,7 @@ const ID = 'dsh-first-message-motion'
 const PROBE_SLOT = 'conversation.input.overlay'
 const LAYER_SLOT = 'shell.overlay'
 const CARD = '[data-composer-card]'
-const HOME = '[data-conversation-variant="main"][data-content-phase="hero"]'
+const MAIN = '[data-conversation-variant="main"]'
 
 const STYLES = `
 .dsh-fmm-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none !important; }
@@ -49,23 +49,27 @@ type ProbeProps = PropsRuntime<typeof PROBE_SLOT> & { readonly deck: FlightDeck 
 
 function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
   const anchor = useRef<HTMLSpanElement>(null)
-  const flight = useRef<Flight | undefined>(undefined)
-  const blank = useSession(session => session.blank)
+  const capture = useRef<{ readonly flight: Flight | undefined, readonly before: readonly unknown[] } | undefined>(undefined)
   const sending = useInput(input => input.phase === 'sending')
-  // Only an accepted message that opens a Turn has this echo; slash commands and failed sends have none.
-  const accepted = useSession(session => session.pendingSubmissions.some(item => item.placement === 'transcript'))
+  // Accepted messages only; slash commands and failed sends never enter this list.
+  const submissions = useSession(session => session.pendingSubmissions)
+
+  useLayoutEffect(() => () => { capture.current = undefined }, [sessionId])
 
   useLayoutEffect(() => {
-    if (!sending || !blank) return
+    if (!sending) return
     const card = anchor.current?.closest<HTMLElement>(CARD)
-    flight.current = card?.closest(HOME) ? deck.begin(card) : undefined
-  }, [deck, sending, blank])
+    capture.current = { flight: card?.closest(MAIN) ? deck.begin(card) : undefined, before: submissions }
+  }, [deck, sending])
 
   useLayoutEffect(() => {
-    if (blank || !accepted) return
-    flight.current?.land(sessionId)
-    flight.current = undefined
-  }, [blank, accepted, sessionId])
+    const { flight, before } = capture.current ?? {}
+    const sent = before && submissions.find(item => !before.includes(item))
+    if (sent === undefined) return
+    capture.current = undefined
+    // A queued message waits in the dock above the composer, not in the chat.
+    if (sent.placement !== 'queued') flight?.land(sessionId)
+  }, [submissions, sessionId])
 
   return <span ref={anchor} hidden />
 }
