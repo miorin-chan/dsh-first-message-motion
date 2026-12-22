@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Sent message motion",
-    "description": "Carries each message you send from the input box to its place in the chat."
+    "description": "Carries each message you send from the input box to its place in the chat.",
+    "detail": "docs/DETAIL.md"
   }
 }
