@@ -14,6 +14,8 @@ interface Frame {
   readonly at: number
   readonly phase: string | undefined
   readonly scrollTop: number | null
+  readonly card: Rect | null
+  readonly chrome: readonly number[]
   readonly draft: Rect | null
   readonly clipEnd: number | null
   readonly box: Rect | null
@@ -60,6 +62,8 @@ const RECORD = `(() => {
       at: performance.now(),
       phase: document.querySelector('[data-conversation-variant="main"]')?.dataset.contentPhase,
       scrollTop: document.querySelector('[data-conversation-scroll]')?.scrollTop ?? null,
+      card: rect(document.querySelector('[data-composer-card]')),
+      chrome: [...document.querySelectorAll('.dsh-fmm-chrome')].map(element => Number(getComputedStyle(element).opacity)),
       draft: rect(document.querySelector('[data-input-scroll]')),
       clipEnd: host && inset ? host.getBoundingClientRect().bottom - Number(inset[1]) : null,
       box: rect(document.querySelector('.dsh-fmm-box')),
@@ -124,6 +128,28 @@ function assertFlight(frames: Frame[], { scrolling = false } = {}) {
     if (before > 0 && newest === undefined) return frame.box === null
     return frame.phase !== 'active' || (frame.box !== null) !== (newest !== undefined && newest.opacity > 0)
   }), 'each frame shows either the box or the new bubble')
+  const homeCard = frames[first - 1].card
+  const dockedCard = frames.at(-1)!.card
+  assert.ok(homeCard !== null, 'the home composer rect was captured before send')
+  assert.ok(dockedCard !== null, 'the docked composer is visible at the end')
+  const cards = flight.map(frame => frame.card)
+  assert.ok(cards.every(card => card !== null), 'the docked composer frame is present during the flight')
+  if (before === 0) {
+    assert.ok(cards.every(card => card![1] >= homeCard[1] - 1 && card![1] <= dockedCard[1] + 1),
+      'the composer frame stays between the home and docked positions')
+    for (let index = 1; index < cards.length; index++) {
+      assert.ok(cards[index]![1] >= cards[index - 1]![1] - 1, 'the composer frame only travels down')
+    }
+    assert.ok(cards.at(-1)![1] - cards[0]![1] > 2, 'the composer frame visibly travels down')
+    assert.ok(near(cards.at(-1)!, dockedCard, 2), 'the composer frame meets the docked composer')
+    assert.ok(flight[0].chrome.length >= 1, 'the home heading and workspace pieces stay visible at the start')
+    assert.ok(flight.every(frame => frame.chrome.every(opacity => opacity >= 0 && opacity <= 1)),
+      'the home pieces fade within the flight')
+    assert.ok(flight.at(-1)!.chrome.every(opacity => opacity <= 0.05), 'the home pieces have faded out')
+  } else {
+    assert.ok(cards.every(card => near(card!, dockedCard, 1)), 'later sends leave the docked composer in place')
+    assert.ok(flight.every(frame => frame.chrome.length === 0), 'later sends show no home pieces')
+  }
   if (before > 0) {
     const draft = frames[first - 1].draft
     assert.ok(draft !== null, 'draft rect captured before send')
@@ -143,6 +169,7 @@ function assertFlight(frames: Frame[], { scrolling = false } = {}) {
 function assertStill(frames: Frame[], expectBubble = true) {
   const before = frames[0].messages.length
   assert.ok(frames.every(frame => frame.box === null && !frame.queueHidden), 'no box appears and queue stays visible')
+  assert.ok(frames.every(frame => frame.chrome.length === 0), 'no home pieces fade when motion does not play')
   assert.ok(frames.every(frame => frame.messages.every(message => message.opacity === 1)), 'bubbles stay visible')
   assert.equal(frames.at(-1)!.messages.length > before, expectBubble)
 }

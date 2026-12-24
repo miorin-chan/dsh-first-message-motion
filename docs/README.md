@@ -19,6 +19,15 @@ DSH 先渲染一个临时气泡（echo），收到正式记录后用另一个元
 [飞行逻辑](../src/client/flight.ts)因此移动自己的替身框，每帧重新测量当前的气泡，替换和布局变化只会改变目标位置。
 真实消息用样式规则设为透明，新换上的元素同样生效。
 
+从 DSH 首页发送首条消息时，首页与对话在提交里复用同一张输入框卡片。
+插件在发送时同时拍下卡片和输入框外的首页装饰（标题、鱼与工作区行），
+并在消息被接受后先隐藏底部输入区；替身继续显示原卡片和装饰，等待消息出现。
+消息出现后，插件给真实卡片设置位移和输入区高度，把框体从首页矩形滑到主输入框的最终矩形，
+首页装饰的样式快照在原位淡出，替身只保留文字并在后段淡入气泡底色。
+真实卡片的占位文字在下移初段隐藏，避免与还没飞走的文字叠在一起；下移期间卡片保持可操作。
+其他插件的首页与对话中的后续消息沿用原来的路径：后者只飞文字区，前者仍把整张卡片带向消息。
+动画结束时移除隐藏规则、样式快照和卡片上的内联样式，取消或超时也执行同样的还原。
+
 起飞发生在 DSH 从首页切到对话的那次提交内，所以浏览器不会先画出真实气泡。
 单帧耗时过长时，动画时钟最多前进 34 毫秒，避免首次挂载对话造成跳跃。
 若气泡 1.5 秒内没有出现，动画结束，页面照常显示。
@@ -50,6 +59,7 @@ const cancel = motion.fly({ card, field, sessionId })
 | 标记 | 用途 |
 | --- | --- |
 | `data-composer-card`、`data-composer-input`、`data-input-scroll` | 动画起点和文字 |
+| `data-composer-placeholder` | 首页下移初段隐藏的占位文字 |
 | `data-conversation-variant`、`data-content-phase`、`data-conversation-session` | 区分主对话、首页状态和会话 |
 | `data-submission-echo`、`data-pending-steering`、`data-chat-flow-kind` 的 `user` 与 `steering`、`data-message-bubble` | 动画终点 |
 | `data-conversation-scroll`、`data-composer-seat` | 裁切范围和底部输入框 |
@@ -60,6 +70,12 @@ const cancel = motion.fly({ card, field, sessionId })
 默认工作区中已构建 `dsh-plugin-shots` 且已安装 DSH CLI 和 Chrome 时，在本项目运行 `node scripts/verify-web.mts`。
 该[实页测试](../scripts/verify-web.mts)使用临时 Web 配置和本地模拟模型，逐帧记录替身框和真实气泡，
 检查每一帧恰好显示其中一个，且两者交接时的位置相差不超过 2 像素。
+
+2026-12-23 的实页测试增加了首条消息的逐帧检查：底部输入框卡片从首页矩形出发，只向下移动并落到最终位置，
+首页标题与工作区行的副本在飞行中淡出；对话中的后续消息不移动底部输入框。
+在 DSH `0.3.0-rc.4` 的中文浅色、英文深色和 `collapseTiming: next-input` 三个一次性 Web 配置档上通过，
+`npm run check` 全部通过。
+另用逐帧录屏检查了中文浅色和英文深色下框体下移、文字上飞、装饰淡出与气泡接管的连续画面。
 
 2026-12-21 在 DSH `0.3.0-rc.4` 的中文浅色、
 英文深色及 `collapseTiming: next-input` 三个一次性 Web 配置档通过 `node scripts/verify-web.mts`，

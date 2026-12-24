@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom'
 const require = createRequire(import.meta.url)
 const SESSION = 'session-1'
 const CARD = [300, 400, 700, 120]
+const DOCKED = [300, 620, 700, 100]
 const BUBBLE = [860, 90, 180, 42]
 
 const dom = new JSDOM('<!doctype html><body></body>', { pretendToBeVisual: false })
@@ -92,11 +93,14 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
       }, createElement('div', { 'data-conversation-scroll': '', 'data-rect': '280,76,860,674' },
         earlier && message('node', [900, 20, 140, 42], 'earlier'),
         bubble && message(bubble.kind, bubble.rect ?? BUBBLE),
-        createElement('div', { 'data-composer-seat': '', 'data-rect': '280,620,860,130' },
+        createElement('div', { 'data-composer-seat': '', 'data-rect': blank ? '280,275,860,240' : '280,620,860,130' },
+          blank && createElement('div', { key: 'hero-title', 'data-hero-title': '', 'data-rect': '300,330,700,40' }, 'Headline'),
+          blank && createElement('div', { key: 'hero-workspace', 'data-hero-workspace': '', 'data-rect': '300,376,700,24' }, 'Workspace'),
           queuedEcho && createElement('ul', null, createElement('li', { 'data-submission-echo': '' }, 'Queued')),
-          createElement('div', { 'data-composer-card': '', 'data-rect': CARD.join() },
-            createElement('div', { 'data-input-scroll': '', 'data-rect': '300,408,696,36' },
-              createElement('div', { 'data-composer-input': '', 'data-rect': '316,414,668,24' }, blank || phase === 'sending' ? text : '')),
+          createElement('div', { 'data-composer-card': '', 'data-rect': (blank ? CARD : DOCKED).join() },
+            createElement('div', { 'data-input-scroll': '', 'data-rect': blank ? '300,408,696,56' : '300,628,696,36' },
+              createElement('div', { 'data-composer-input': '', 'data-rect': '316,414,668,24' }, blank || phase === 'sending' ? text : ''),
+              createElement('div', { 'data-composer-placeholder': '', 'data-rect': '316,414,668,24' }, 'Placeholder')),
             createElement(Probe, {
               sessionId: SESSION, useSession: select => select(session), useInput: select => select({ phase }),
             }))))))
@@ -160,16 +164,69 @@ test('the box leaves the card in the accepting commit and covers the message unt
   assert.equal($('.dsh-fmm-layer').childElementCount, 0)
 })
 
+test('the home composer frame slides into the docked composer while its home pieces fade', () => {
+  send()
+  const card = $('[data-composer-card]')
+  const scroll = $('[data-input-scroll]')
+  const placeholder = $('[data-composer-placeholder]')
+  const chrome = [...document.querySelectorAll('.dsh-fmm-chrome')]
+  assert.equal(chrome.length, 2, 'headline and workspace row fade out')
+  assert.equal(chrome[0].style.left, '300px')
+  assert.equal(chrome[0].style.top, '330px')
+  assert.equal(chrome[1].style.top, '376px')
+  assert.equal(card.style.transform, 'translate(0px, -220px)', 'the frame starts where it was sent from')
+  assert.equal(scroll.style.height, '56px', 'the text area keeps its home height at the start')
+  assert.equal(placeholder.style.opacity, '0', 'the home text is not doubled by the new placeholder')
+  assert.equal($('.dsh-fmm-seat-hide'), null, 'the real docked frame is visible from the first frame')
+  assert.equal($('.dsh-fmm-surface').style.opacity, '0', 'only the text rises during the flight')
+  assert.equal(chrome[0].style.opacity, '1')
+  frame()
+  frame()
+  assert.notEqual(card.style.transform, 'translate(0px, -220px)')
+  assert.notEqual(scroll.style.height, '56px')
+  assert.ok(Number(chrome[0].style.opacity) < 1, 'the home pieces fade during the move')
+  for (let step = 0; step < 60 && ghost(); step++) frame()
+  assert.equal(ghost(), null)
+  assert.equal(card.style.transform, '', 'the real docked frame stays in place after landing')
+  assert.equal(scroll.style.height, '')
+  assert.equal(placeholder.style.opacity, '')
+  assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
+  assert.equal(bubbleOpacity(), '')
+})
+
+test('hiding the page mid-move restores the docked composer at once', () => {
+  send()
+  const card = $('[data-composer-card]')
+  const scroll = $('[data-input-scroll]')
+  const placeholder = $('[data-composer-placeholder]')
+  frame()
+  frame()
+  assert.notEqual(card.style.transform, '')
+  hidden = true
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  assert.equal(ghost(), null)
+  assert.equal(card.style.transform, '')
+  assert.equal(scroll.style.height, '')
+  assert.equal(placeholder.style.opacity, '')
+  assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
+  assert.equal($('.dsh-fmm-seat-hide'), null)
+})
+
 test('the box waits for a message that renders later, and gives up when none comes', () => {
   page = mount()
   page.render({ phase: 'sending' })
   page.render({ blank: false, submissions: transcript })
   for (let step = 0; step < 10; step++) frame()
   assert.equal(ghost().style.transform, 'translate(300px, 400px)')
+  assert.ok($('.dsh-fmm-seat-hide'), 'the docked frame waits out of sight until the move can start')
+  assert.equal($('[data-composer-card]').style.transform, '')
+  assert.equal($('.dsh-fmm-surface').style.opacity, '1', 'the waiting frame still looks like the home card')
+  assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 2)
   page.render({ blank: false, bubble: { kind: 'node' } })
   frame()
   frame()
   assert.notEqual(ghost().style.transform, 'translate(300px, 400px)')
+  assert.equal($('.dsh-fmm-seat-hide'), null)
 
   page.unmount()
   page.unload()
@@ -179,6 +236,9 @@ test('the box waits for a message that renders later, and gives up when none com
   for (let step = 0; step < 120; step++) frame()
   assert.equal(ghost(), null)
   assert.equal(frames.length, 0)
+  assert.equal($('.dsh-fmm-seat-hide'), null)
+  assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
+  assert.equal($('[data-composer-card]').style.transform, '', 'the composer returns to its docked place')
 })
 
 test('leaving the conversation, hiding the page, or unloading ends the flight at once', () => {
@@ -230,10 +290,10 @@ test('a later message leaves the text area and covers only its own bubble', () =
     page.render({
       blank: false, earlier: true, queuedEcho: true, submissions: [{ placement }], bubble: { kind: 'echo' },
     })
-    assert.equal(ghost().style.transform, 'translate(300px, 408px)', placement)
+    assert.equal(ghost().style.transform, 'translate(300px, 628px)', placement)
     assert.equal(ghost().style.height, '36px')
-    // The layer bottom clip starts at the text area's bottom (444), never below into the composer toolbar.
-    assert.equal($('.dsh-fmm-layer').style.clipPath, 'inset(76px 0 -444px 0)')
+    // The layer bottom clip starts at the text area's bottom (664), never below into the composer toolbar.
+    assert.equal($('.dsh-fmm-layer').style.clipPath, 'inset(76px 0 -664px 0)')
     assert.equal(getComputedStyle($('li[data-submission-echo]')).opacity, '', 'queued dock row stays visible')
     const opacities = () => [...document.querySelectorAll('[data-message-bubble]')].map(item => getComputedStyle(item).opacity)
     assert.deepEqual(opacities(), ['', '0'], 'the earlier message stays visible')
@@ -293,6 +353,8 @@ test('another home page can lift its own card, which waits for the conversation 
   for (let step = 0; step < 60 && ghost(); step++) frame()
   assert.equal(ghost(), null)
   assert.equal(bubbleOpacity(), '')
+  assert.equal($('[data-composer-card]').style.transform, '', 'another home page keeps carrying its whole card')
+  assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
   cancel()
 })
 

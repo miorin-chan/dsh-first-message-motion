@@ -28,8 +28,11 @@ const STYLES = `
 .dsh-fmm-box { position: absolute; left: 0; top: 0; contain: layout style; will-change: transform, width, height; }
 .dsh-fmm-box::before { content: ''; position: absolute; inset: 0; border-radius: inherit;
   box-shadow: var(--dsh-fmm-shadow); opacity: var(--dsh-fmm-shadow-opacity); }
+.dsh-fmm-surface { position: absolute; inset: 0; border-radius: inherit; }
 .dsh-fmm-words { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; }
 .dsh-fmm-text { position: absolute; left: 0; top: 0; }
+.dsh-fmm-chrome { position: absolute; pointer-events: none !important; will-change: opacity; }
+.dsh-fmm-chrome * { pointer-events: none !important; }
 `
 
 export const inject = ['slots']

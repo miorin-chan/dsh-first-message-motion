@@ -17,6 +17,8 @@ const SENT = `:is(${PENDING}, [data-chat-flow-kind="user"], [data-chat-flow-kind
 const MARK = {
   editor: '[data-composer-input]',
   draft: '[data-input-scroll]',
+  card: '[data-composer-card]',
+  placeholder: '[data-composer-placeholder]',
   conversation: '[data-conversation-variant="main"]',
   docked: '[data-conversation-variant="main"][data-content-phase="active"]',
   scroller: '[data-conversation-scroll]',
@@ -81,10 +83,87 @@ interface Placed {
 interface Source extends Placed {
   /** Sent from the composer under a conversation, which stays in place. */
   readonly docked: boolean
+  /**
+   * Sent from the DSH home screen: the composer frame slides down into the docked composer while
+   * only the text rises to the message. Other home pages keep carrying their whole card.
+   */
+  readonly split: boolean
+  /** Home-only pieces (headline, fish, workspace row) that fade out while the frame moves down. */
+  readonly chrome: readonly ChromeSnapshot[]
+}
+
+interface ChromeSnapshot {
+  readonly box: Box
+  readonly node: HTMLElement
+  readonly source: HTMLElement
+}
+
+interface ChromeRun {
+  readonly wrapper: HTMLElement
+  readonly original: HTMLElement
+  readonly previous: string
+  readonly hidden: boolean
+}
+
+interface Down {
+  readonly card: HTMLElement
+  readonly scroll: HTMLElement | null
+  readonly placeholder: HTMLElement | null
+  readonly to: Box
+  readonly scrollFrom: number
+  readonly scrollTo: number
+  readonly widthChanges: boolean
+  readonly previous: {
+    readonly transform: string
+    readonly width: string
+    readonly scrollHeight: string
+    readonly placeholderOpacity: string
+  }
 }
 
 const conversationOf = (sessionId: string): string =>
   `${MARK.conversation}[data-conversation-session="${CSS.escape(sessionId)}"]`
+
+/** Copy resolved styles so the clone looks the same outside the conversation's CSS variable scope. */
+function copyComputed(from: Element, to: Element): void {
+  const computed = getComputedStyle(from)
+  const style = (to as HTMLElement | SVGElement).style as CSSStyleDeclaration | undefined
+  if (style !== undefined) {
+    for (let index = 0; index < computed.length; index++) {
+      const name = computed[index]
+      if (name === undefined || name === 'pointer-events') continue
+      const value = computed.getPropertyValue(name)
+      if (value !== '') style.setProperty(name, value)
+    }
+  }
+  const fromChildren = [...from.children]
+  const toChildren = [...to.children]
+  for (let index = 0; index < fromChildren.length && index < toChildren.length; index++) {
+    copyComputed(fromChildren[index]!, toChildren[index]!)
+  }
+}
+
+function snapshot(element: HTMLElement): HTMLElement {
+  const clone = element.cloneNode(true) as HTMLElement
+  copyComputed(element, clone)
+  // The wrapper sits on the captured border box, so the clone's own margins must not offset it.
+  clone.style.margin = '0'
+  return clone
+}
+
+/** Visible pieces of the home screen outside the composer card, such as the headline and workspace row. */
+function captureChrome(card: HTMLElement): readonly ChromeSnapshot[] {
+  const seat = card.closest(MARK.seat)
+  if (seat === null) return []
+  const visible = (element: Element): boolean => {
+    const box = boxOf(element)
+    return box.width > 0 && box.height > 0
+  }
+  const outside = [...seat.querySelectorAll<HTMLElement>('*')].filter(element =>
+    !element.contains(card) && !card.contains(element) && visible(element))
+  const tops = outside.filter(element => !outside.some(other => other !== element && other.contains(element)))
+  return tops.map(element => ({ box: boxOf(element), node: snapshot(element), source: element }))
+}
 
 function boxOf(element: Element): Box {
   const { left, top, width, height } = element.getBoundingClientRect()
@@ -159,14 +238,39 @@ function launch(
   const hide = document.createElement('style')
   hide.textContent = `${root} ${MARK.message} ${MARK.bubble} { opacity: 0 !important; }
 ${root} ${MARK.message} { opacity: 0; }`
+  // The flight draws the docked frame itself until the downward move starts.
+  let seatHide: HTMLStyleElement | undefined
+  if (source.split) {
+    seatHide = document.createElement('style')
+    seatHide.className = 'dsh-fmm-seat-hide'
+    seatHide.textContent = `${root} ${MARK.seat}:has(${MARK.card}) { visibility: hidden !important; }`
+  }
   const ghost = document.createElement('div')
   ghost.className = 'dsh-fmm-box'
+  const surface = document.createElement('div')
+  surface.className = 'dsh-fmm-surface'
   const words = document.createElement('div')
   words.className = 'dsh-fmm-words'
   words.append(source.text.node)
-  ghost.append(words)
-  host.append(hide, ghost)
+  ghost.append(surface, words)
+  host.append(hide, ...(seatHide === undefined ? [] : [seatHide]), ghost)
   const messageRule = hide.sheet?.cssRules[1] as CSSStyleRule | undefined
+
+  const origin = boxOf(host)
+  const chromeRuns: ChromeRun[] = source.chrome.map(item => {
+    const wrapper = document.createElement('div')
+    wrapper.className = 'dsh-fmm-chrome'
+    wrapper.style.left = `${item.box.left - origin.left}px`
+    wrapper.style.top = `${item.box.top - origin.top}px`
+    wrapper.style.width = `${item.box.width}px`
+    wrapper.style.height = `${item.box.height}px`
+    wrapper.append(item.node)
+    host.insertBefore(wrapper, ghost)
+    const hidden = item.source.isConnected
+    const previous = item.source.style.visibility
+    if (hidden) item.source.style.visibility = 'hidden'
+    return { wrapper, original: item.source, previous, hidden }
+  })
 
   let frame = 0
   let last: number | undefined
@@ -175,8 +279,20 @@ ${root} ${MARK.message} { opacity: 0; }`
   let target: Placed | undefined
   let crossFade = false
   let opened = false
-  let seatShown = source.docked
+  let seatShown = source.docked || source.split
+  let flightStarted = false
+  let down: Down | undefined
   let done = false
+
+  const restoreDown = (): void => {
+    if (down === undefined) return
+    const { card: composer, scroll, placeholder, previous } = down
+    composer.style.transform = previous.transform
+    composer.style.width = previous.width
+    if (scroll !== null) scroll.style.height = previous.scrollHeight
+    if (placeholder !== null) placeholder.style.opacity = previous.placeholderOpacity
+    down = undefined
+  }
 
   const stop = (): void => {
     if (done) return
@@ -184,9 +300,64 @@ ${root} ${MARK.message} { opacity: 0; }`
     cancelAnimationFrame(frame)
     document.removeEventListener('visibilitychange', stop)
     hide.remove()
+    seatHide?.remove()
+    seatHide = undefined
     ghost.remove()
+    for (const run of chromeRuns) {
+      run.wrapper.remove()
+      if (run.hidden && run.original.isConnected) run.original.style.visibility = run.previous
+    }
+    restoreDown()
     host.style.clipPath = ''
     ended()
+  }
+
+  const paintDown = (progress: number): void => {
+    if (down === undefined) return
+    const { card: composer, scroll, placeholder, to, scrollFrom, scrollTo, widthChanges } = down
+    if (widthChanges) composer.style.width = `${mix(source.box.width, to.width, progress)}px`
+    if (scroll !== null) scroll.style.height = `${mix(scrollFrom, scrollTo, progress)}px`
+    if (placeholder !== null) placeholder.style.opacity = String(ramp(0.25, 0.7, progress))
+    // The docked card grows upward from its sticky bottom edge as its text area changes height,
+    // so measure the layout box without our offset before choosing the frame's position.
+    composer.style.transform = 'none'
+    const layout = boxOf(composer)
+    const left = mix(source.box.left, to.left, progress)
+    const top = mix(source.box.top, to.top, progress)
+    composer.style.transform = `translate(${left - layout.left}px, ${top - layout.top}px)`
+  }
+
+  const startDown = (conversation: Element): void => {
+    if (!source.split || down !== undefined) return
+    const seat = conversation.querySelector(MARK.seat)
+    const composer = seat?.querySelector<HTMLElement>(MARK.card) ?? null
+    if (composer === null) return
+    const to = boxOf(composer)
+    if (to.width === 0 || to.height === 0) return
+    const scroll = composer.querySelector<HTMLElement>(MARK.draft)
+    const placeholder = composer.querySelector<HTMLElement>(MARK.placeholder)
+    const scrollTo = scroll === null ? 0 : boxOf(scroll).height
+    // The non-scroll parts of the card keep their height between the home and docked layouts, so the
+    // captured card box determines how tall the input area starts before it settles.
+    const scrollFrom = scroll === null ? 0 : Math.max(scrollTo, source.box.height - (to.height - scrollTo))
+    down = {
+      card: composer,
+      scroll,
+      placeholder,
+      to,
+      scrollFrom,
+      scrollTo,
+      widthChanges: Math.abs(source.box.width - to.width) > 0.5,
+      previous: {
+        transform: composer.style.transform,
+        width: composer.style.width,
+        scrollHeight: scroll?.style.height ?? '',
+        placeholderOpacity: placeholder?.style.opacity ?? '',
+      },
+    }
+    seatHide?.remove()
+    seatHide = undefined
+    paintDown(0)
   }
 
   const paint = (progress: number, scroller: Element | null, seat: Element | null): void => {
@@ -196,12 +367,30 @@ ${root} ${MARK.message} { opacity: 0; }`
     ghost.style.transform = `translate(${box.left - origin.left}px, ${box.top - origin.top}px)`
     ghost.style.width = `${box.width}px`
     ghost.style.height = `${box.height}px`
-    ghost.style.backgroundColor =
-      `color-mix(in srgb, ${to.surface.background} ${progress * 100}%, ${source.surface.background})`
     ghost.style.borderRadius = `${mix(source.surface.radius, to.surface.radius, progress)}px`
-    ghost.style.setProperty('--dsh-fmm-shadow', source.surface.shadow)
-    // While it waits above the card itself, the card already casts the shadow.
-    ghost.style.setProperty('--dsh-fmm-shadow-opacity', target === undefined && card.isConnected ? '0' : String(1 - progress))
+    if (source.split) {
+      if (flightStarted) {
+        // Only the text travels to the message; the bubble surface appears as it arrives.
+        surface.style.backgroundColor = to.surface.background
+        surface.style.opacity = String(ramp(0.45, 0.95, progress))
+        ghost.style.setProperty('--dsh-fmm-shadow', to.surface.shadow)
+        ghost.style.setProperty('--dsh-fmm-shadow-opacity', String(ramp(0.45, 0.95, progress)))
+      } else {
+        surface.style.backgroundColor = source.surface.background
+        surface.style.opacity = '1'
+        ghost.style.setProperty('--dsh-fmm-shadow', source.surface.shadow)
+        ghost.style.setProperty('--dsh-fmm-shadow-opacity', '1')
+      }
+    } else {
+      surface.style.backgroundColor =
+        `color-mix(in srgb, ${to.surface.background} ${progress * 100}%, ${source.surface.background})`
+      surface.style.opacity = '1'
+      ghost.style.setProperty('--dsh-fmm-shadow', source.surface.shadow)
+      // While it waits above the card itself, the card already casts the shadow.
+      ghost.style.setProperty('--dsh-fmm-shadow-opacity', target === undefined && card.isConnected ? '0' : String(1 - progress))
+    }
+    for (const run of chromeRuns) run.wrapper.style.opacity = String(1 - ramp(0, 0.35, progress))
+    paintDown(progress)
     const left = mix(source.text.left, to.text.left, progress)
     const top = mix(source.text.top, to.text.top, progress)
     source.text.node.style.transform = `translate(${left}px, ${top}px)`
@@ -252,6 +441,7 @@ ${root} ${MARK.message} { opacity: 0; }`
         words.append(target.text.node)
         // One line reads the same at both ends; wrapped text breaks differently, so it cross-fades.
         crossFade = wraps(source.text) || wraps(target.text)
+        flightStarted = true
       }
     } else {
       elapsed = advance(elapsed, step)
@@ -259,6 +449,7 @@ ${root} ${MARK.message} { opacity: 0; }`
       if (bubble !== null) target = { ...target, box: boxOf(bubble) }
       if (elapsed >= FLIGHT_MS) { stop(); return }
     }
+    if (source.split && target !== undefined && down === undefined && conversation !== null) startDown(conversation)
     paint(settle(elapsed / FLIGHT_MS), scroller, seat)
     frame = requestAnimationFrame(tick)
   }
@@ -285,12 +476,18 @@ export function createFlightDeck(): FlightDeck {
     begin(card, field = card.querySelector<HTMLElement>(MARK.editor)) {
       if (layer === undefined || field === null || textOf(field).trim() === '' || reducedMotion()) return undefined
       const docked = card.closest(MARK.docked) !== null
+      const split = !docked && card.closest(MARK.conversation) !== null
       // The docked card keeps its controls and shadow, so only its text area lifts off.
       const box = boxOf(docked ? field.closest(MARK.draft) ?? card : card)
       if (box.width === 0) return undefined
       const surface = surfaceOf(card)
       const source: Source = {
-        docked, box, surface: docked ? { ...surface, shadow: 'none' } : surface, text: textLayer(field, box),
+        docked,
+        box,
+        surface: docked ? { ...surface, shadow: 'none' } : surface,
+        text: textLayer(field, box),
+        split,
+        chrome: split ? captureChrome(card) : [],
       }
       let used = false
       let stop: (() => void) | undefined
