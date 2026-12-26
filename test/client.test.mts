@@ -194,6 +194,22 @@ test('the home composer frame slides into the docked composer while its home pie
   assert.equal(bubbleOpacity(), '')
 })
 
+test('a home piece keeps the look it takes from the page without copying every computed style', () => {
+  const theme = document.head.appendChild(document.createElement('style'))
+  theme.textContent = `[data-content-phase="hero"] [data-hero-title] {
+    font-family: Georgia; letter-spacing: -0.5px; max-width: 712px; cursor: help; }`
+  try {
+    send()
+    const { style } = $('.dsh-fmm-chrome [data-hero-title]')
+    assert.equal(style.fontFamily, 'Georgia')
+    assert.equal(style.letterSpacing, '-0.5px')
+    assert.equal(style.maxWidth, '712px')
+    assert.equal(style.cursor, '', 'styles outside the short list are not copied')
+  } finally {
+    theme.remove()
+  }
+})
+
 test('hiding the page mid-move restores the docked composer at once', () => {
   send()
   const card = $('[data-composer-card]')

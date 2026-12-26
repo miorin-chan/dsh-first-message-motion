@@ -10,12 +10,19 @@ import {
 import { byLabel, open, type Page } from '../../../tools/dsh-web-drive/lib/page.mts'
 
 type Rect = readonly [left: number, top: number, width: number, height: number]
+/** One element of the home screen outside the input card, or of its fading copy. */
+interface Piece {
+  readonly rect: Rect
+  readonly look: string
+  readonly inline: number
+}
 interface Frame {
   readonly at: number
   readonly phase: string | undefined
   readonly scrollTop: number | null
   readonly card: Rect | null
   readonly chrome: readonly number[]
+  readonly pieces: readonly Piece[]
   readonly draft: Rect | null
   readonly clipEnd: number | null
   readonly box: Rect | null
@@ -53,6 +60,21 @@ const RECORD = `(() => {
     const { left, top, width, height } = element.getBoundingClientRect()
     return [left, top, width, height]
   }
+  // The copies while they fade, otherwise the originals around the home input card.
+  const pieces = () => {
+    const copies = [...document.querySelectorAll('.dsh-fmm-chrome *')]
+    const seat = document.querySelector('[data-content-phase="hero"] [data-composer-seat]')
+    const card = seat?.querySelector('[data-composer-card]')
+    const source = copies.length > 0 || !card ? copies
+      : [...seat.querySelectorAll('*')].filter(element => !element.contains(card) && !card.contains(element))
+    return source.map(element => {
+      const style = getComputedStyle(element)
+      return {
+        rect: rect(element), inline: element.style.length,
+        look: [style.fontFamily, style.fontSize, style.fontWeight, style.letterSpacing, style.color, style.fill].join(' / '),
+      }
+    }).filter(({ rect: [, , width, height] }) => width > 0 && height > 0)
+  }
   const channel = new MessageChannel()
   channel.port1.onmessage = () => {
     if (window.__fmmFrames !== frames) return
@@ -64,6 +86,7 @@ const RECORD = `(() => {
       scrollTop: document.querySelector('[data-conversation-scroll]')?.scrollTop ?? null,
       card: rect(document.querySelector('[data-composer-card]')),
       chrome: [...document.querySelectorAll('.dsh-fmm-chrome')].map(element => Number(getComputedStyle(element).opacity)),
+      pieces: pieces(),
       draft: rect(document.querySelector('[data-input-scroll]')),
       clipEnd: host && inset ? host.getBoundingClientRect().bottom - Number(inset[1]) : null,
       box: rect(document.querySelector('.dsh-fmm-box')),
@@ -143,6 +166,13 @@ function assertFlight(frames: Frame[], { scrolling = false } = {}) {
     assert.ok(cards.at(-1)![1] - cards[0]![1] > 2, 'the composer frame visibly travels down')
     assert.ok(near(cards.at(-1)!, dockedCard, 2), 'the composer frame meets the docked composer')
     assert.ok(flight[0].chrome.length >= 1, 'the home heading and workspace pieces stay visible at the start')
+    const home = frames[first - 1].pieces
+    const copies = flight[0].pieces
+    assert.deepEqual(copies.map(piece => piece.look), home.map(piece => piece.look), 'the copies keep the look of the home pieces')
+    assert.ok(copies.every((piece, index) => near(piece.rect, home[index].rect, 1)), 'the copies cover the home pieces')
+    // Pinning every computed style (about 1000 per element) stalls the start of the flight.
+    const inline = Math.max(...copies.map(piece => piece.inline))
+    assert.ok(inline <= 60, `the copies pin only a short list of styles, got ${inline}`)
     assert.ok(flight.every(frame => frame.chrome.every(opacity => opacity >= 0 && opacity <= 1)),
       'the home pieces fade within the flight')
     assert.ok(flight.at(-1)!.chrome.every(opacity => opacity <= 0.05), 'the home pieces have faded out')
@@ -219,6 +249,14 @@ async function exercise(page: Page, locale: 'zh' | 'en') {
 
   await blankSession(page, locale)
   report.long = assertFlight(await recordFirst(page, long, locale))
+
+  // A theme that styles the home pieces through an ancestor, which the copies no longer have.
+  const theme = `[data-content-phase="hero"] [data-composer-seat] span { font-family: Georgia; font-weight: 300; letter-spacing: -0.5px }`
+  await page.eval(`{ const style = document.createElement('style'); style.id = 'fmm-theme'
+    style.textContent = ${JSON.stringify(theme)}; document.head.append(style) }`)
+  await blankSession(page, locale)
+  report.themed = assertFlight(await recordFirst(page, short, locale))
+  await page.eval(`document.querySelector('#fmm-theme').remove()`)
 
   await blankSession(page, locale)
   await session.send('Emulation.setCPUThrottlingRate', { rate: 4 })

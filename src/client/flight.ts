@@ -34,6 +34,12 @@ const TEXT_STYLES = [
   'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'color',
   'whiteSpace', 'wordBreak', 'overflowWrap', 'textAlign', 'direction', 'tabSize',
 ] as const
+/**
+ * Styles a home piece can take from the page around it: inherited text styles, plus sizes and colors that a
+ * theme or a scoped variable sets through an ancestor. The rest comes from the classes the clone keeps.
+ * Copying every computed property (about 1000 per element) blocks the main thread just as the flight starts.
+ */
+const PIECE_STYLES = [...TEXT_STYLES, 'maxWidth', 'backgroundColor', 'opacity', 'fill', 'stroke'] as const
 const SEAT_MS = 240
 
 export interface Flight {
@@ -124,30 +130,19 @@ interface Down {
 const conversationOf = (sessionId: string): string =>
   `${MARK.conversation}[data-conversation-session="${CSS.escape(sessionId)}"]`
 
-/** Copy resolved styles so the clone looks the same outside the conversation's CSS variable scope. */
-function copyComputed(from: Element, to: Element): void {
+/** Pin the styles that the clone would lose outside the conversation. */
+function copyStyles(from: Element, to: Element): void {
   const computed = getComputedStyle(from)
   const style = (to as HTMLElement | SVGElement).style as CSSStyleDeclaration | undefined
-  if (style !== undefined) {
-    for (let index = 0; index < computed.length; index++) {
-      const name = computed[index]
-      if (name === undefined || name === 'pointer-events') continue
-      const value = computed.getPropertyValue(name)
-      if (value !== '') style.setProperty(name, value)
-    }
-  }
-  const fromChildren = [...from.children]
-  const toChildren = [...to.children]
-  for (let index = 0; index < fromChildren.length && index < toChildren.length; index++) {
-    copyComputed(fromChildren[index]!, toChildren[index]!)
-  }
+  if (style !== undefined) for (const name of PIECE_STYLES) style[name] = computed[name]
+  for (const [index, child] of [...from.children].entries()) copyStyles(child, to.children[index]!)
 }
 
 function snapshot(element: HTMLElement): HTMLElement {
   const clone = element.cloneNode(true) as HTMLElement
-  copyComputed(element, clone)
-  // The wrapper sits on the captured border box, so the clone's own margins must not offset it.
-  clone.style.margin = '0'
+  copyStyles(element, clone)
+  // The wrapper is the captured border box: the clone fills it, whatever its own size and margins refer to.
+  Object.assign(clone.style, { margin: '0', boxSizing: 'border-box', width: '100%', height: '100%' })
   return clone
 }
 
