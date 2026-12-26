@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, test } from 'node:test'
-import { JSDOM } from 'jsdom'
+import { after, afterEach, beforeEach, test } from 'node:test'
+import {
+  createTestContext,
+  installDomEnvironment,
+  loadClientBundle,
+} from '@miorin/dsh-plugin-test-kit'
 
-const require = createRequire(import.meta.url)
 const SESSION = 'session-1'
 const CARD = [300, 400, 700, 120]
 const DOCKED = [300, 620, 700, 100]
 const BUBBLE = [860, 90, 180, 42]
 
-const dom = new JSDOM('<!doctype html><body></body>', { pretendToBeVisual: false })
-const { window } = dom
-for (const name of ['window', 'document', 'HTMLElement', 'Node', 'getComputedStyle']) globalThis[name] = window[name]
-globalThis.IS_REACT_ACT_ENVIRONMENT = true
-globalThis.CSS = { escape: value => value }
+const dom = installDomEnvironment({ fromUrl: import.meta.url })
+const { window, document } = dom
+after(() => dom.restore())
 
 // jsdom has no layout: elements report the rectangle in `data-rect`.
 const rectOf = element => {
@@ -27,8 +27,12 @@ let hidden = false
 Object.defineProperty(window.document, 'hidden', { get: () => hidden })
 
 let frames = []
-globalThis.requestAnimationFrame = callback => { frames.push(callback); return callback }
-globalThis.cancelAnimationFrame = callback => { frames = frames.filter(item => item !== callback) }
+const requestFrame = callback => { frames.push(callback); return callback }
+const cancelFrame = callback => { frames = frames.filter(item => item !== callback) }
+globalThis.requestAnimationFrame = requestFrame
+globalThis.cancelAnimationFrame = cancelFrame
+window.requestAnimationFrame = requestFrame
+window.cancelAnimationFrame = cancelFrame
 let now = 0
 function frame(ms = 16) {
   now += ms
@@ -37,16 +41,11 @@ function frame(ms = 16) {
   for (const callback of due) callback(now)
 }
 
-let plugin
-window.__ModuleLoader__ = {
-  load(entry) {
-    assert.equal(entry.id, '@miorin/dsh-first-message-motion')
-    plugin = entry.factory(require)
-  },
-}
-await import('../client.js')
-const { act, createElement } = await import('react')
-const { createRoot } = await import('react-dom/client')
+const bundle = loadClientBundle(new URL('../client.js', import.meta.url), {
+  expectedId: '@miorin/dsh-first-message-motion',
+})
+const plugin = bundle.plugin
+const { createElement } = bundle.react
 
 const $ = selector => document.querySelector(selector)
 const ghost = () => $('.dsh-fmm-box')
@@ -54,23 +53,23 @@ const bubbleOpacity = () => getComputedStyle($('[data-message-bubble]')).opacity
 
 /** One host page: the shell overlay, the home composer, and the state DSH drives them with. */
 function mount({ variant = 'main', text = 'Hello there', reduced = false } = {}) {
-  globalThis.matchMedia = () => ({ matches: reduced })
-  const slots = new Map()
-  const effects = []
-  const services = new Map()
-  plugin.apply({
-    effect(install) { const dispose = install(); effects.push(dispose); return dispose },
-    provide(name, value) { services.set(name, value); return () => { services.delete(name) } },
-    slots: {
-      inject: (_name, install) => install(),
-      register(options, component) {
-        slots.set(options.name, component)
-        return () => { slots.delete(options.name) }
-      },
-    },
-  })
-  const Layer = slots.get('shell.overlay')
-  const Probe = slots.get('conversation.input.overlay')
+  const media = () => ({ matches: reduced })
+  globalThis.matchMedia = media
+  window.matchMedia = media
+  const ctx = createTestContext()
+  const baseProvide = ctx.provide.bind(ctx)
+  const provided = new Set<string>()
+  ctx.provide = (name: string, value?: unknown) => {
+    provided.add(name)
+    baseProvide(name, value)
+    return () => {
+      provided.delete(name)
+      ctx.removeService(name)
+    }
+  }
+  plugin.apply(ctx)
+  const Layer = ctx.slots.require('shell.overlay').component
+  const Probe = ctx.slots.require('conversation.input.overlay').component
   const message = (kind, rect, key = kind) => createElement('div', {
     key,
     ...(kind === 'echo'
@@ -105,13 +104,21 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
               sessionId: SESSION, useSession: select => select(session), useInput: select => select({ phase }),
             }))))))
   }
-  const container = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(container)
-  const render = props => act(() => { root.render(createElement(Page, props)) })
-  render({})
+  const roots = bundle.createRootManager()
+  const mounted = roots.mount(createElement(Page, {}))
+  const render = props => mounted.rerender(createElement(Page, props))
   return {
-    slots, services, render, unload: () => { for (const dispose of effects.splice(0).reverse()) dispose() },
-    unmount: () => { act(() => { root.unmount() }); container.remove() },
+    slots: ctx.slots,
+    services: {
+      get: (name: string) => ctx.get(name),
+      get size() { return provided.size },
+    },
+    render,
+    unload: () => {
+      ctx.disposeSync()
+      ctx.assertClean()
+    },
+    unmount: () => { roots.unmountAll() },
   }
 }
 
@@ -123,13 +130,15 @@ afterEach(() => { page?.unmount(); page?.unload(); page = undefined })
 function send(options) {
   page = mount(options)
   page.render({ phase: 'sending' })
-  assert.equal(ghost(), null, 'sending alone changes nothing on screen')
+  assert.ok(!ghost(), 'sending alone changes nothing on screen')
   page.render({ blank: false, submissions: transcript, bubble: { kind: 'echo' } })
 }
 
 test('registers one probe and one layer, and releases both', () => {
   page = mount()
-  assert.deepEqual([...page.slots.keys()].sort(), ['conversation.input.overlay', 'shell.overlay'])
+  assert.ok(page.slots.has('conversation.input.overlay'))
+  assert.ok(page.slots.has('shell.overlay'))
+  assert.equal(page.slots.size, 2)
   page.unmount()
   page.unload()
   assert.equal(page.slots.size, 0)
@@ -158,7 +167,7 @@ test('the box leaves the card in the accepting commit and covers the message unt
   }
   const [left, top] = last.match(/[\d.]+/gu).map(Number)
   assert.ok(Math.abs(left - 860) < 2 && Math.abs(top - 102) < 2, `the box meets the message, got ${last}`)
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   assert.equal(bubbleOpacity(), '', 'the message is visible in the same frame')
   assert.equal(frames.length, 0)
   assert.equal($('.dsh-fmm-layer').childElementCount, 0)
@@ -177,7 +186,7 @@ test('the home composer frame slides into the docked composer while its home pie
   assert.equal(card.style.transform, 'translate(0px, -220px)', 'the frame starts where it was sent from')
   assert.equal(scroll.style.height, '56px', 'the text area keeps its home height at the start')
   assert.equal(placeholder.style.opacity, '0', 'the home text is not doubled by the new placeholder')
-  assert.equal($('.dsh-fmm-seat-hide'), null, 'the real docked frame is visible from the first frame')
+  assert.ok(!$('.dsh-fmm-seat-hide'), 'the real docked frame is visible from the first frame')
   assert.equal($('.dsh-fmm-surface').style.opacity, '0', 'only the text rises during the flight')
   assert.equal(chrome[0].style.opacity, '1')
   frame()
@@ -186,7 +195,7 @@ test('the home composer frame slides into the docked composer while its home pie
   assert.notEqual(scroll.style.height, '56px')
   assert.ok(Number(chrome[0].style.opacity) < 1, 'the home pieces fade during the move')
   for (let step = 0; step < 60 && ghost(); step++) frame()
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   assert.equal(card.style.transform, '', 'the real docked frame stays in place after landing')
   assert.equal(scroll.style.height, '')
   assert.equal(placeholder.style.opacity, '')
@@ -220,12 +229,12 @@ test('hiding the page mid-move restores the docked composer at once', () => {
   assert.notEqual(card.style.transform, '')
   hidden = true
   document.dispatchEvent(new window.Event('visibilitychange'))
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   assert.equal(card.style.transform, '')
   assert.equal(scroll.style.height, '')
   assert.equal(placeholder.style.opacity, '')
   assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
-  assert.equal($('.dsh-fmm-seat-hide'), null)
+  assert.ok(!$('.dsh-fmm-seat-hide'))
 })
 
 test('the box waits for a message that renders later, and gives up when none comes', () => {
@@ -242,7 +251,7 @@ test('the box waits for a message that renders later, and gives up when none com
   frame()
   frame()
   assert.notEqual(ghost().style.transform, 'translate(300px, 400px)')
-  assert.equal($('.dsh-fmm-seat-hide'), null)
+  assert.ok(!$('.dsh-fmm-seat-hide'))
 
   page.unmount()
   page.unload()
@@ -250,9 +259,9 @@ test('the box waits for a message that renders later, and gives up when none com
   page.render({ phase: 'sending' })
   page.render({ blank: false, submissions: transcript })
   for (let step = 0; step < 120; step++) frame()
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   assert.equal(frames.length, 0)
-  assert.equal($('.dsh-fmm-seat-hide'), null)
+  assert.ok(!$('.dsh-fmm-seat-hide'))
   assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
   assert.equal($('[data-composer-card]').style.transform, '', 'the composer returns to its docked place')
 })
@@ -270,7 +279,7 @@ test('leaving the conversation, hiding the page, or unloading ends the flight at
     frame()
     assert.ok(ghost(), name)
     end()
-    assert.equal(ghost(), null, name)
+    assert.ok(!ghost(), name)
     assert.equal(frames.length, 0, name)
     page.unmount()
     page.unload()
@@ -283,16 +292,16 @@ test('sends that open no message, and other surfaces, stay untouched', () => {
   page = mount()
   page.render({ phase: 'sending' })
   page.render({ phase: 'plain' })
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   // Selecting another conversation also ends the home state, without anything being sent.
   page.render({ blank: false, bubble: { kind: 'node' } })
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   page.unmount()
   page.unload()
 
   for (const options of [{ variant: 'embedded' }, { text: ' ' }, { reduced: true }]) {
     send(options)
-    assert.equal(ghost(), null, JSON.stringify(options))
+    assert.ok(!ghost(), JSON.stringify(options))
     page.unmount()
     page.unload()
   }
@@ -323,7 +332,7 @@ test('a later message leaves the text area and covers only its own bubble', () =
     })
     assert.deepEqual(opacities(), ['', '0'])
     for (let step = 0; step < 60 && ghost(); step++) frame()
-    assert.equal(ghost(), null)
+    assert.ok(!ghost())
     assert.deepEqual(opacities(), ['', ''])
     page.unmount()
     page.unload()
@@ -343,7 +352,7 @@ test('a later message that is queued, off-screen below, or sent while another vi
     page.render({
       blank: false, earlier: true, queuedEcho: scenario.queuedEcho, submissions: scenario.submissions, bubble: scenario.bubble,
     })
-    assert.equal(ghost(), null, scenario.name)
+    assert.ok(!ghost(), scenario.name)
     assert.equal(frames.length, 0, scenario.name)
     assert.equal($('.dsh-fmm-layer').childElementCount, 0, scenario.name)
     page.unmount()
@@ -367,7 +376,7 @@ test('another home page can lift its own card, which waits for the conversation 
   assert.equal(ghost().style.transform, 'translate(350px, 410px)', 'it holds while the conversation loads')
   page.render({ blank: false, bubble: { kind: 'node' } })
   for (let step = 0; step < 60 && ghost(); step++) frame()
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   assert.equal(bubbleOpacity(), '')
   assert.equal($('[data-composer-card]').style.transform, '', 'another home page keeps carrying its whole card')
   assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
@@ -382,7 +391,7 @@ test('leaving the conversation before its message loads ends the wait', () => {
   assert.ok(ghost())
   page.render({ blank: false, away: true })
   frame()
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   assert.equal(frames.length, 0)
 })
 
@@ -397,11 +406,11 @@ test('a cancelled, empty, or invisible request leaves nothing behind', () => {
   const cancel = fly(request('Hello', '350,410,712,116'))
   assert.ok(ghost())
   cancel()
-  assert.equal(ghost(), null)
+  assert.ok(!ghost())
   assert.equal(frames.length, 0)
   for (const refused of [request(' ', '350,410,712,116'), request('Hello', '0,0,0,0')]) {
     const cancelRefused = fly(refused)
-    assert.equal(ghost(), null)
+    assert.ok(!ghost())
     cancelRefused()
   }
   home.remove()
