@@ -1,6 +1,6 @@
 {
   "name": "@miorin/dsh-first-message-motion",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "Carries each message you send from the input box to its place in the chat.",
   "type": "module",
@@ -30,7 +30,8 @@
     "README.zh.md",
     "DESIGN.md",
     "docs/DETAIL.md",
-    "docs/DETAIL.zh.md"
+    "docs/DETAIL.zh.md",
+    "CHANGELOG.md"
   ],
   "engines": {
     "dsh": ">=0.4.0-alpha.1 <0.4.1-0"
