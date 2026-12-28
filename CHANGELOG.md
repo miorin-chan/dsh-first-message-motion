@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-28
 
 - Slide the earlier messages up together with a new one instead of letting them jump ahead of it.
 - Keep the move smooth when a reply arrives while the message is still on its way.
