@@ -465,7 +465,7 @@ async function runProfile(
 }
 
 // The profiles are independent, so they run at the same time.
-await Promise.all([
+const outcomes = await Promise.allSettled([
   ...(['zh', 'en'] as const).map(locale => runProfile(
     'dsh-first-message-motion-', locale === 'zh' ? 'light' : 'dark', locale,
     { model: { replyDelayMs: 500 } }, page => exercise(page, locale),
@@ -482,3 +482,6 @@ await Promise.all([
   }, exerciseSmoothAndBusy),
   runProfile('dsh-first-message-motion-fast-', 'light', 'zh', { model: { replyDelayMs: 200 } }, exerciseFastReply),
 ])
+// Throwing only now lets the other profiles stop their DSH and browser first.
+const failures = outcomes.flatMap(outcome => outcome.status === 'rejected' ? [outcome.reason] : [])
+if (failures.length > 0) throw new AggregateError(failures, `${failures.length} of ${outcomes.length} profiles failed`)
