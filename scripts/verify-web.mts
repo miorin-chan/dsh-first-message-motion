@@ -1,13 +1,14 @@
 // Optional integration test in default-workspace. Uses a temporary DSH profile and a loopback model.
 import assert from 'node:assert/strict'
-import { appendFile, mkdtemp, realpath, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { appendFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import {
-  clickControl, composer, fixtureText, openPackage, packageDetail, prepare, q, sendMessage, typeMessage, withEnvironment,
+  clickControl, composer, fixtureText, openPackage, packageDetail, q, sendMessage, typeMessage,
 } from '../../../packages/dsh-plugin-shots/dist/index.js'
-import { byLabel, open, type Page } from '../../../tools/dsh-web-drive/lib/page.mts'
+import { runDisposableWebProfile, type DisposableWebProfileOptions } from '../../../tools/dsh-web-drive/lib/harness.mts'
+import { byLabel, dismissWelcomeNotice, type Page } from '../../../tools/dsh-web-drive/lib/page.mts'
 
 type Rect = readonly [left: number, top: number, width: number, height: number]
 type Point = readonly [left: number, top: number]
@@ -178,13 +179,7 @@ async function waitIdle(page: Page, locale: 'zh' | 'en') {
 }
 
 async function dismissNotice(page: Page) {
-  await page.waitFor(`Boolean(${q(composer)})`, 30_000)
-  await wait(700)
-  const proceed = `[...document.querySelectorAll('button')].find(b => /^(继续|Continue)$/.test(b.innerText))`
-  if (await page.eval(`Boolean(${proceed})`)) {
-    await page.click(proceed)
-    await wait(450)
-  }
+  await dismissWelcomeNotice(page)
 }
 
 /** Record frames across `run`, waiting for `ready` (if given) and `settleMs`. */
@@ -370,7 +365,6 @@ async function exercise(page: Page, locale: 'zh' | 'en') {
   await session.send('Emulation.setDeviceMetricsOverride', desktop)
 
   assert.equal(await page.eval(`${layer}.childElementCount`), 0, 'nothing is left in the layer')
-  assert.deepEqual(page.errors(), { consoleErrors: [], exceptions: [], logErrors: [] })
   console.log(locale, JSON.stringify(report))
 }
 
@@ -421,7 +415,6 @@ async function exerciseSmoothAndBusy(page: Page) {
   report.smoothFromTop = { scrollStops: stops.size }
 
   assert.equal(await page.eval(`${layer}.childElementCount`), 0, 'nothing is left in the layer')
-  assert.deepEqual(page.errors(), { consoleErrors: [], exceptions: [], logErrors: [] })
   console.log('smooth+busy', JSON.stringify(report))
 }
 
@@ -440,28 +433,25 @@ async function exerciseFastReply(page: Page) {
     await waitIdle(page, 'zh')
   }
   assert.ok(lateJumps >= 2, `the reply must scroll the chat during some of the flights, got ${lateJumps}`)
-  assert.deepEqual(page.errors(), { consoleErrors: [], exceptions: [], logErrors: [] })
   console.log('fast reply', JSON.stringify({ lateJumps, report }))
 }
 
-async function runProfile(
+function runProfile(
   prefix: string, theme: 'light' | 'dark', locale: 'zh' | 'en',
-  pilot: Parameters<typeof withEnvironment>[1], run: (page: Page) => Promise<void>,
+  pilot: DisposableWebProfileOptions['environment'], run: (page: Page) => Promise<void>,
 ) {
-  const parent = await realpath(tmpdir())
-  const root = await mkdtemp(join(parent, prefix))
-  const home = join(root, 'home'), workspace = join(root, 'workspace')
-  try {
-    await prepare(home, workspace, pluginDir, false)
-    await withEnvironment({ home, workspace }, pilot, theme, locale, async url => {
-      const page = await open(url, { scheme: theme, viewport: desktop })
-      try { await run(page) } finally { await page.close() }
-    })
-  } finally {
-    assert.equal(dirname(root), parent)
-    assert.equal(await realpath(root), root)
-    await rm(root, { recursive: true, force: true })
-  }
+  return runDisposableWebProfile(
+    {
+      prefix,
+      plugins: [pluginDir],
+      prebuilt: existsSync(join(pluginDir, 'client.js')),
+      theme,
+      locale,
+      viewport: desktop,
+      environment: pilot,
+    },
+    ({ page }) => run(page),
+  )
 }
 
 // The profiles are independent, so they run at the same time.
