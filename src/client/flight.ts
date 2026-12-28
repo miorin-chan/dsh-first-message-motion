@@ -12,6 +12,7 @@
  * DSH-internal shape (0.4.0-rc.1): the `data-*` markers in `MARK` have no declared contract. When one
  * is missing the flight does not start or ends early, and the page looks as DSH ships it.
  */
+import { prefersReducedMotion } from '@miorin/dsh-client-micro-ui/media'
 import {
   advance, canCatchUp, catchUp, HOLD_MS, landed, mapBox, mix, progressOf, ramp, TAKEOFF, type Box, type Clock,
 } from '../lib/motion.js'
@@ -275,8 +276,6 @@ function watchLastRow(conversation: Element): RowWatch {
     },
   }
 }
-
-const reducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /** Docked sends only fly when the new chat echo exists and is already within the scroll area above the toolbar. */
 function canLandDocked(sessionId: string, bottom: number): boolean {
@@ -634,7 +633,7 @@ export function createFlightDeck(): FlightDeck {
       }
     },
     begin(card, field = card.querySelector<HTMLElement>(MARK.editor)) {
-      if (layer === undefined || field === null || textOf(field).trim() === '' || reducedMotion()) return undefined
+      if (layer === undefined || field === null || textOf(field).trim() === '' || prefersReducedMotion()) return undefined
       const chat = card.closest(MARK.docked)
       const docked = chat !== null
       const split = !docked && card.closest(MARK.conversation) !== null
