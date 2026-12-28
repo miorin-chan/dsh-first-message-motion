@@ -57,16 +57,6 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
   globalThis.matchMedia = media
   window.matchMedia = media
   const ctx = createTestContext()
-  const baseProvide = ctx.provide.bind(ctx)
-  const provided = new Set<string>()
-  ctx.provide = (name: string, value?: unknown) => {
-    provided.add(name)
-    baseProvide(name, value)
-    return () => {
-      provided.delete(name)
-      ctx.removeService(name)
-    }
-  }
   plugin.apply(ctx)
   const Layer = ctx.slots.require('shell.overlay').component
   const Probe = ctx.slots.require('conversation.input.overlay').component
@@ -111,7 +101,6 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
     slots: ctx.slots,
     services: {
       get: (name: string) => ctx.get(name),
-      get size() { return provided.size },
     },
     render,
     unload: () => {
@@ -139,10 +128,11 @@ test('registers one probe and one layer, and releases both', () => {
   assert.ok(page.slots.has('conversation.input.overlay'))
   assert.ok(page.slots.has('shell.overlay'))
   assert.equal(page.slots.size, 2)
+  assert.ok(page.services.get('firstMessageMotion'))
   page.unmount()
   page.unload()
   assert.equal(page.slots.size, 0)
-  assert.equal(page.services.size, 0)
+  assert.equal(page.services.get('firstMessageMotion'), undefined)
   page = undefined
 })
 
