@@ -6,10 +6,15 @@
  * any animation attached to the element. The stand-in measures whichever bubble is current on every
  * frame, so the replacement and any layout shift only retarget it.
  *
- * DSH-internal shape (0.3.0-rc.4): the `data-*` markers in `MARK` have no declared contract. When one
+ * DSH scrolls the message list in one step when a message or a reply arrives. During the flight the list is
+ * drawn where it was and slides to its real place on the same clock, so the message and its history move as one.
+ *
+ * DSH-internal shape (0.4.0-rc.1): the `data-*` markers in `MARK` have no declared contract. When one
  * is missing the flight does not start or ends early, and the page looks as DSH ships it.
  */
-import { advance, FLIGHT_MS, HOLD_MS, mix, mixBox, ramp, settle, type Box } from '../lib/motion.js'
+import {
+  advance, canCatchUp, catchUp, HOLD_MS, landed, mapBox, mix, progressOf, ramp, TAKEOFF, type Box, type Clock,
+} from '../lib/motion.js'
 
 const BUBBLE = '[data-message-bubble]'
 const PENDING = '[data-submission-echo], [data-pending-steering]'
@@ -23,6 +28,11 @@ const MARK = {
   docked: '[data-conversation-variant="main"][data-content-phase="active"]',
   scroller: '[data-conversation-scroll]',
   seat: '[data-composer-seat]',
+  /** The one element that holds every message row; the composer seat is outside it. */
+  list: '[data-chat-flow]',
+  row: '[data-chat-flow-kind]',
+  /** Set on the list while DSH folds, reveals, and smooth-scrolls the rows itself. */
+  nativeMotion: '[data-chat-motion]',
   /** Pending chat echo or steering bubble; excludes queued rows in the composer dock. */
   echo: `:is(${PENDING}):has(${BUBBLE})`,
   /** The newest message with a text bubble: the rows are siblings. */
@@ -41,6 +51,10 @@ const TEXT_STYLES = [
  */
 const PIECE_STYLES = [...TEXT_STYLES, 'maxWidth', 'backgroundColor', 'opacity', 'fill', 'stroke'] as const
 const SEAT_MS = 240
+/** How long a send may take to add its message. A failed send never does. */
+const WATCH_MS = 5000
+/** Input that moves the list under the reader's hand. */
+const READER_SCROLL = ['wheel', 'touchmove'] as const
 
 export interface Flight {
   /** The message was accepted by this Session: show the stand-in and fly to its newest bubble. */
@@ -74,9 +88,9 @@ interface Surface {
 
 interface TextLayer {
   readonly node: HTMLElement
-  /** Text origin relative to its box. */
+  /** Left edge and middle of the first line, relative to the box. */
   readonly left: number
-  readonly top: number
+  readonly middle: number
   readonly lineHeight: number
 }
 
@@ -96,6 +110,11 @@ interface Source extends Placed {
   readonly split: boolean
   /** Home-only pieces (headline, fish, workspace row) that fade out while the frame moves down. */
   readonly chrome: readonly ChromeSnapshot[]
+}
+
+interface Target extends Placed {
+  /** How far the box is still drawn from the message. */
+  readonly gap: Box
 }
 
 interface ChromeSnapshot {
@@ -125,6 +144,23 @@ interface Down {
     readonly scrollHeight: string
     readonly placeholderOpacity: string
   }
+}
+
+/** A message row that was on screen before the send, and where it is laid out. */
+interface Anchor {
+  readonly row: HTMLElement
+  readonly top: number
+}
+
+interface RowWatch {
+  /** Stop watching. @returns the last visible row as the reader last saw it. */
+  end(): Anchor | undefined
+}
+
+/** The message list while the flight moves or fades it. */
+interface MessageList {
+  readonly element: HTMLElement
+  readonly previous: { readonly transform: string, readonly opacity: string }
 }
 
 const conversationOf = (sessionId: string): string =>
@@ -189,16 +225,56 @@ function textLayer(element: HTMLElement, box: Box): TextLayer {
   for (const name of TEXT_STYLES) node.style[name] = style[name]
   node.style.width = `${width - inset('Left') - inset('Right')}px`
   node.textContent = textOf(element).replace(/\n$/u, '')
-  return {
-    node,
-    left: outer.left + inset('Left') - box.left,
-    top: outer.top + inset('Top') - box.top - (isField(element) ? element.scrollTop : 0),
-    lineHeight: parseFloat(style.lineHeight) || 24,
-  }
+  const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2 || 24
+  const top = outer.top + inset('Top') - box.top - (isField(element) ? element.scrollTop : 0)
+  return { node, left: outer.left + inset('Left') - box.left, middle: top + lineHeight / 2, lineHeight }
+}
+
+/** The composer and the bubble use different line heights, so the copies are placed by the middle of their first line. */
+function placeText({ node, lineHeight }: TextLayer, left: number, middle: number): void {
+  node.style.transform = `translate(${left}px, ${middle - lineHeight / 2}px)`
 }
 
 /** Whether a mounted copy takes more than one line. */
 const wraps = ({ node, lineHeight }: TextLayer): boolean => boxOf(node).height > lineHeight * 1.5
+
+/** The last message row on screen; undefined when the reader is elsewhere in the conversation, or it is empty. */
+function lastRow(conversation: Element | null): Anchor | undefined {
+  const scroller = conversation?.querySelector(MARK.scroller)
+  const list = conversation?.querySelector(MARK.list)
+  if (!scroller || !list) return undefined
+  const row = [...list.querySelectorAll<HTMLElement>(MARK.row)].reverse().find(item => boxOf(item).height > 0)
+  if (row === undefined) return undefined
+  const box = boxOf(row)
+  const view = boxOf(scroller)
+  return box.top < view.top + view.height && box.top + box.height > view.top ? { row, top: box.top } : undefined
+}
+
+/**
+ * Follow where the last row is painted until the message is added. Between two frames DSH can clear a tall draft
+ * and scroll before it adds the message, so a position read at that moment is one that the reader never saw.
+ */
+function watchLastRow(conversation: Element): RowWatch {
+  let seen = lastRow(conversation)
+  let started: number | undefined
+  // The newest resize observer runs last in a frame, right before it is painted.
+  const painted = new ResizeObserver(() => { seen = lastRow(conversation) })
+  const tick = (now: number): void => {
+    started ??= now
+    painted.disconnect()
+    if (now - started > WATCH_MS) { seen = undefined; return }
+    painted.observe(conversation)
+    frame = requestAnimationFrame(tick)
+  }
+  let frame = requestAnimationFrame(tick)
+  return {
+    end() {
+      cancelAnimationFrame(frame)
+      painted.disconnect()
+      return seen
+    },
+  }
+}
 
 const reducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches
 
@@ -221,11 +297,13 @@ function canLandDocked(sessionId: string, bottom: number): boolean {
  * @param card - the captured card, which can stay on screen until the conversation opens.
  * @param source - capture taken when the message was sent.
  * @param sessionId - Session whose newest bubble receives the box.
+ * @param before - where the conversation stood before the message was added.
  * @param ended - called once, when the stand-in is gone.
  * @returns ends the flight at once.
  */
 function launch(
-  host: HTMLElement, card: HTMLElement, source: Source, sessionId: string, ended: () => void,
+  host: HTMLElement, card: HTMLElement, source: Source, sessionId: string, before: Anchor | undefined,
+  ended: () => void,
 ): () => void {
   const root = conversationOf(sessionId)
   // Rules rather than inline styles: they also cover the element that replaces the echo. Opacity keeps the
@@ -270,12 +348,22 @@ ${root} ${MARK.message} { opacity: 0; }`
   let frame = 0
   let last: number | undefined
   let held = 0
-  let elapsed = 0
-  let target: Placed | undefined
+  let clock: Clock = TAKEOFF
+  // Fades follow the furthest progress so far, because a late jump winds the clock back.
+  let shown = 0
+  // The gap between box and message, and the lag of the list behind its place, shrink with `rest`, the part of the
+  // curve still ahead. They take up every jump of the message or the list, so nothing on screen jumps with it.
+  let rest = 1
+  let target: Target | undefined
+  let lag = 0
+  let anchor = before
+  let list: MessageList | undefined
+  /** The part of `lag` that the list carries now, in whole device pixels to keep its text sharp. */
+  let shift = 0
+  let readerScrolls = false
   let crossFade = false
   let opened = false
   let seatShown = source.docked || source.split
-  let flightStarted = false
   let down: Down | undefined
   let done = false
 
@@ -289,11 +377,23 @@ ${root} ${MARK.message} { opacity: 0; }`
     down = undefined
   }
 
+  const restoreList = (): void => {
+    if (list === undefined) return
+    list.element.style.transform = list.previous.transform
+    list.element.style.opacity = list.previous.opacity
+    list = undefined
+    shift = 0
+  }
+
+  const onReaderScroll = (): void => { readerScrolls = true }
+
   const stop = (): void => {
     if (done) return
     done = true
     cancelAnimationFrame(frame)
+    resized.disconnect()
     document.removeEventListener('visibilitychange', stop)
+    for (const type of READER_SCROLL) document.removeEventListener(type, onReaderScroll, true)
     hide.remove()
     seatHide?.remove()
     seatHide = undefined
@@ -303,6 +403,7 @@ ${root} ${MARK.message} { opacity: 0; }`
       if (run.hidden && run.original.isConnected) run.original.style.visibility = run.previous
     }
     restoreDown()
+    restoreList()
     host.style.clipPath = ''
     ended()
   }
@@ -355,16 +456,70 @@ ${root} ${MARK.message} { opacity: 0; }`
     paintDown(0)
   }
 
-  const paint = (progress: number, scroller: Element | null, seat: Element | null): void => {
+  const holdList = (conversation: Element | null): void => {
+    const element = conversation?.querySelector<HTMLElement>(MARK.list) ?? undefined
+    if (element === list?.element) return
+    restoreList()
+    if (element === undefined) return
+    list = { element, previous: { transform: element.style.transform, opacity: element.style.opacity } }
+    resized.observe(element)
+  }
+
+  /** Where an element of the list is laid out, without the shift that the flight itself puts on the list. */
+  const layoutOf = (element: Element): Box => {
+    const box = boxOf(element)
+    return { ...box, top: box.top - shift }
+  }
+
+  /** Draw the box and the list where this frame shows them, wherever DSH has just put the message. */
+  const place = (conversation: Element | null): void => {
+    holdList(conversation)
+    const bubble = conversation?.querySelector(`${MARK.message} ${MARK.bubble}`) ?? null
     const origin = boxOf(host)
-    const to = target ?? source
-    const box = mixBox(source.box, to.box, progress)
+    // A list that DSH or the reader moves step by step needs no smoothing; the box still leaves from its source.
+    const absorbs = canCatchUp(clock) && !readerScrolls && list?.element.matches(MARK.nativeMotion) !== true
+    let jump = 0
+    if (anchor !== undefined) {
+      const { top, height } = layoutOf(anchor.row)
+      // A row that was removed or folded away no longer tells where the list is.
+      if (height > 0) {
+        const moved = top - anchor.top
+        anchor = { ...anchor, top }
+        if (absorbs) lag -= moved
+        jump = Math.abs(moved)
+      }
+    }
+    if (target !== undefined && bubble !== null) {
+      // Between the echo and the stored message there may be no bubble; keep the last target.
+      const box = layoutOf(bubble)
+      const moved = mapBox(box, target.box, (to, from) => to - from)
+      const gap = mapBox(target.gap, moved, (from, by) => from - by * (absorbs ? 1 : rest))
+      jump = Math.max(jump, Math.abs(moved.top))
+      target = { ...target, box, gap }
+    }
+    if (absorbs && jump > 1) {
+      clock = catchUp(clock)
+      rest = 1 - progressOf(clock)
+    }
+
+    shift = Math.round(lag * devicePixelRatio) / devicePixelRatio
+    if (list !== undefined) {
+      list.element.style.transform = shift === 0 ? list.previous.transform : `translateY(${shift}px)`
+    }
+    const box = target === undefined ? source.box : mapBox(target.box, target.gap, (to, by) => to + by)
     ghost.style.transform = `translate(${box.left - origin.left}px, ${box.top - origin.top}px)`
     ghost.style.width = `${box.width}px`
     ghost.style.height = `${box.height}px`
+  }
+  // DSH also scrolls the list from a resize observer, after the frame's own callbacks. This observer is newer, so
+  // it runs after that one and corrects the same frame before it is painted.
+  const resized = new ResizeObserver(() => { if (!done) place(document.querySelector(root)) })
+
+  const dress = (progress: number, scroller: Element | null, seat: Element | null): void => {
+    const to = target ?? source
     ghost.style.borderRadius = `${mix(source.surface.radius, to.surface.radius, progress)}px`
     if (source.split) {
-      if (flightStarted) {
+      if (target !== undefined) {
         // Only the text travels to the message; the bubble surface appears as it arrives.
         surface.style.backgroundColor = to.surface.background
         surface.style.opacity = String(ramp(0.45, 0.95, progress))
@@ -385,12 +540,16 @@ ${root} ${MARK.message} { opacity: 0; }`
       ghost.style.setProperty('--dsh-fmm-shadow-opacity', target === undefined && card.isConnected ? '0' : String(1 - progress))
     }
     for (const run of chromeRuns) run.wrapper.style.opacity = String(1 - ramp(0, 0.35, progress))
+    // The chat opens where the home was, so its rows come in as the home pieces go out.
+    if (!source.docked && list !== undefined && target !== undefined) {
+      list.element.style.opacity = String(ramp(0.3, 0.75, progress))
+    }
     paintDown(progress)
     const left = mix(source.text.left, to.text.left, progress)
-    const top = mix(source.text.top, to.text.top, progress)
-    source.text.node.style.transform = `translate(${left}px, ${top}px)`
+    const middle = mix(source.text.middle, to.text.middle, progress)
+    placeText(source.text, left, middle)
     if (target !== undefined) {
-      target.text.node.style.transform = `translate(${left}px, ${top}px)`
+      placeText(target.text, left, middle)
       source.text.node.style.opacity = String(crossFade ? 1 - ramp(0.1, 0.6, progress) : 0)
       target.text.node.style.opacity = String(crossFade ? ramp(0.2, 0.7, progress) : 1)
     }
@@ -398,6 +557,7 @@ ${root} ${MARK.message} { opacity: 0; }`
     messageRule?.style.setProperty('opacity', String(ramp(0.8, 1, progress)))
     if (scroller === null) return
     // A long message ends under the header and the docked composer, as the real bubble does.
+    const origin = boxOf(host)
     const view = boxOf(scroller)
     const viewEnd = view.top + view.height
     // On the docked card the toolbar stays below the text area, so keep the bottom clip above it.
@@ -411,6 +571,8 @@ ${root} ${MARK.message} { opacity: 0; }`
 
   // The first animation frame only sets the clock, so the first painted frame shows the box at its source.
   const tick = (now?: number): void => {
+    // The previous frame showed the box exactly on the message.
+    if (landed(clock)) { stop(); return }
     const step = now === undefined || last === undefined ? 0 : now - last
     last = now
     const conversation = document.querySelector<HTMLElement>(root)
@@ -426,30 +588,32 @@ ${root} ${MARK.message} { opacity: 0; }`
         duration: SEAT_MS, delay: 60, easing: 'cubic-bezier(0.2, 0, 0, 1)', fill: 'backwards',
       })
     }
-    if (target === undefined) {
-      if (bubble === null) {
-        held += step
-        if (held > HOLD_MS) { stop(); return }
-      } else {
-        const box = boxOf(bubble)
-        target = { box, surface: surfaceOf(bubble), text: textLayer(bubble, box) }
-        words.append(target.text.node)
-        // One line reads the same at both ends; wrapped text breaks differently, so it cross-fades.
-        crossFade = wraps(source.text) || wraps(target.text)
-        flightStarted = true
-      }
+    if (target !== undefined) {
+      clock = advance(clock, step)
+      const left = 1 - progressOf(clock)
+      target = { ...target, gap: mapBox(target.gap, target.gap, value => value * left / rest) }
+      lag *= left / rest
+      rest = left
+    } else if (bubble !== null) {
+      const box = boxOf(bubble)
+      const gap = mapBox(source.box, box, (from, to) => from - to)
+      target = { box, gap, surface: surfaceOf(bubble), text: textLayer(bubble, box) }
+      words.append(target.text.node)
+      // One line reads the same at both ends; wrapped text breaks differently, so it cross-fades.
+      crossFade = wraps(source.text) || wraps(target.text)
     } else {
-      elapsed = advance(elapsed, step)
-      // Between the echo and the stored message there may be no bubble; keep the last target.
-      if (bubble !== null) target = { ...target, box: boxOf(bubble) }
-      if (elapsed >= FLIGHT_MS) { stop(); return }
+      held += step
+      if (held > HOLD_MS) { stop(); return }
     }
-    if (source.split && target !== undefined && down === undefined && conversation !== null) startDown(conversation)
-    paint(settle(elapsed / FLIGHT_MS), scroller, seat)
+    if (target !== undefined && conversation !== null) startDown(conversation)
+    place(conversation)
+    shown = Math.max(shown, progressOf(clock))
+    dress(shown, scroller, seat)
     frame = requestAnimationFrame(tick)
   }
 
   document.addEventListener('visibilitychange', stop)
+  for (const type of READER_SCROLL) document.addEventListener(type, onReaderScroll, { capture: true, passive: true })
   // Runs inside the commit that swaps the home for the chat, so no frame shows the bubble first.
   tick()
   return stop
@@ -458,6 +622,7 @@ ${root} ${MARK.message} { opacity: 0; }`
 export function createFlightDeck(): FlightDeck {
   let layer: HTMLElement | undefined
   let stopCurrent: (() => void) | undefined
+  let watch: RowWatch | undefined
 
   return {
     attach(next) {
@@ -470,7 +635,8 @@ export function createFlightDeck(): FlightDeck {
     },
     begin(card, field = card.querySelector<HTMLElement>(MARK.editor)) {
       if (layer === undefined || field === null || textOf(field).trim() === '' || reducedMotion()) return undefined
-      const docked = card.closest(MARK.docked) !== null
+      const chat = card.closest(MARK.docked)
+      const docked = chat !== null
       const split = !docked && card.closest(MARK.conversation) !== null
       // The docked card keeps its controls and shadow, so only its text area lifts off.
       const box = boxOf(docked ? field.closest(MARK.draft) ?? card : card)
@@ -484,15 +650,18 @@ export function createFlightDeck(): FlightDeck {
         split,
         chrome: split ? captureChrome(card) : [],
       }
+      watch?.end()
+      const ownWatch = watch = chat === null ? undefined : watchLastRow(chat)
       let used = false
       let stop: (() => void) | undefined
       return {
         land(sessionId) {
+          const before = ownWatch?.end()
           if (used || layer === undefined || document.hidden) return
           used = true
           stopCurrent?.()
           if (source.docked && !canLandDocked(sessionId, source.box.top + source.box.height)) return
-          const own = launch(layer, card, source, sessionId, () => {
+          const own = launch(layer, card, source, sessionId, before, () => {
             if (stopCurrent === own) stopCurrent = undefined
           })
           stop = own
@@ -500,10 +669,14 @@ export function createFlightDeck(): FlightDeck {
         },
         cancel() {
           used = true
+          ownWatch?.end()
           stop?.()
         },
       }
     },
-    dispose() { stopCurrent?.() },
+    dispose() {
+      watch?.end()
+      stopCurrent?.()
+    },
   }
 }

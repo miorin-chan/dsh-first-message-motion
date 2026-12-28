@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Slide the earlier messages up together with a new one instead of letting them jump ahead of it.
+- Keep the move smooth when a reply arrives while the message is still on its way.
+- Start and stop gently, with the text exactly in place at both ends.
+- Fade the chat in only after the home heading and workspace row are gone.
+
 ## 0.1.1 — 2026-12-26
 
 - Support the DSH 0.4.0 release line.

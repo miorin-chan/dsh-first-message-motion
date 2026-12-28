@@ -15,16 +15,30 @@ const dom = installDomEnvironment({ fromUrl: import.meta.url })
 const { window, document } = dom
 after(() => dom.restore())
 
-// jsdom has no layout: elements report the rectangle in `data-rect`.
+// jsdom has no layout: elements report the rectangle in `data-rect`, moved by the shift of the list around them.
 const rectOf = element => {
   const [left, top, width, height] = (element.dataset?.rect ?? '0,0,0,0').split(',').map(Number)
-  return { left, top, width, height }
+  const shift = Number(element.closest('[data-chat-flow]')?.style.transform.match(/translateY\((.+)px\)/u)?.[1] ?? 0)
+  return { left, top: top + shift, width, height }
 }
 window.Element.prototype.getBoundingClientRect = function () { return rectOf(this) }
 window.Element.prototype.animate = () => ({})
 Object.defineProperty(window.HTMLElement.prototype, 'innerText', { get() { return this.textContent } })
 let hidden = false
 Object.defineProperty(window.document, 'hidden', { get: () => hidden })
+
+// A resize observer runs after the frame's own callbacks; `resize` delivers one to the live observers.
+const observers = new Set<() => void>()
+globalThis.ResizeObserver = class {
+  readonly callback: () => void
+  constructor(callback: () => void) { this.callback = callback }
+  observe() { observers.add(this.callback) }
+  unobserve() {}
+  disconnect() { observers.delete(this.callback) }
+} as unknown as typeof ResizeObserver
+const resize = () => { for (const callback of [...observers]) callback() }
+
+globalThis.devicePixelRatio = 2
 
 let frames = []
 const requestFrame = callback => { frames.push(callback); return callback }
@@ -71,6 +85,7 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
   createElement('time', null, '02:28'))
   function Page({
     blank = true, phase = 'plain', submissions = [], bubble, earlier = false, away = false, queuedEcho = false,
+    history, nativeMotion = false,
   }) {
     const session = { blank, pendingSubmissions: submissions }
     return createElement('main', null,
@@ -80,8 +95,12 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
         'data-conversation-session': away ? 'session-2' : SESSION,
         'data-content-phase': blank ? 'hero' : 'active',
       }, createElement('div', { 'data-conversation-scroll': '', 'data-rect': '280,76,860,674' },
-        earlier && message('node', [900, 20, 140, 42], 'earlier'),
-        bubble && message(bubble.kind, bubble.rect ?? BUBBLE),
+        createElement('div', { 'data-chat-flow': '', 'data-chat-motion': nativeMotion ? '' : undefined },
+          earlier && message('node', [900, 20, 140, 42], 'earlier'),
+          history !== undefined && createElement('div', {
+            key: 'history', 'data-chat-flow-kind': 'turn-tail', 'data-rect': `380,${history},680,32`,
+          }),
+          bubble && message(bubble.kind, bubble.rect ?? BUBBLE)),
         createElement('div', { 'data-composer-seat': '', 'data-rect': blank ? '280,275,860,240' : '280,620,860,130' },
           blank && createElement('div', { key: 'hero-title', 'data-hero-title': '', 'data-rect': '300,330,700,40' }, 'Headline'),
           blank && createElement('div', { key: 'hero-workspace', 'data-hero-workspace': '', 'data-rect': '300,376,700,24' }, 'Workspace'),
@@ -155,8 +174,7 @@ test('the box leaves the card in the accepting commit and covers the message unt
     assert.equal(bubbleOpacity(), '0')
     frame()
   }
-  const [left, top] = last.match(/[\d.]+/gu).map(Number)
-  assert.ok(Math.abs(left - 860) < 2 && Math.abs(top - 102) < 2, `the box meets the message, got ${last}`)
+  assert.equal(last, 'translate(860px, 102px)', 'the last frame of the box is exactly on the message')
   assert.ok(!ghost())
   assert.equal(bubbleOpacity(), '', 'the message is visible in the same frame')
   assert.equal(frames.length, 0)
@@ -404,4 +422,132 @@ test('a cancelled, empty, or invisible request leaves nothing behind', () => {
     cancelRefused()
   }
   home.remove()
+})
+
+test('the text stays on its line although the bubble uses another line height', () => {
+  const rules = document.head.appendChild(document.createElement('style'))
+  rules.textContent = '[data-composer-input] { line-height: 24px } [data-message-bubble] { line-height: 22px }'
+  try {
+    send()
+    const tops = () => [...document.querySelectorAll('.dsh-fmm-text')]
+      .map(copy => Number(copy.style.transform.match(/, (.+)px\)/u)[1]))
+    // The editor text starts 14px below the card's top edge; a 22px line has the same middle 1px lower.
+    assert.deepEqual(tops(), [14, 15])
+  } finally {
+    rules.remove()
+  }
+})
+
+test('the chat rows come in only as the home pieces go out', () => {
+  send()
+  const list = $('[data-chat-flow]')
+  const chrome = $('.dsh-fmm-chrome')
+  assert.equal(list.style.opacity, '0')
+  while (ghost()) {
+    assert.ok(Math.min(Number(list.style.opacity), Number(chrome.style.opacity)) < 0.2, 'the two never show together')
+    frame()
+  }
+  assert.equal(list.style.opacity, '')
+})
+
+/** Send under a conversation whose last row stands at 560 and that DSH scrolls up by 124 to add the message. */
+function sendBelowHistory(props = {}) {
+  page = mount()
+  const chat = { blank: false, ...props }
+  page.render({ ...chat, history: 560, phase: 'sending' })
+  page.render({ ...chat, history: 436, submissions: transcript, bubble: { kind: 'echo', rect: [860, 484, 180, 42] } })
+  const row = $('[data-chat-flow-kind="turn-tail"]')
+  return {
+    list: $('[data-chat-flow]'),
+    rowTop: () => rectOf(row).top,
+    boxTop: () => Number(ghost().style.transform.match(/, (.+)px\)/u)[1]),
+    scroll: (by, kind = 'node') => page.render({
+      ...chat, history: 436 - by, bubble: { kind, rect: [860, 484 - by, 180, 42] },
+    }),
+  }
+}
+
+test('the history slides up with the message instead of jumping ahead of it', () => {
+  const { list, rowTop, boxTop } = sendBelowHistory()
+  assert.equal(rowTop(), 560, 'the history has not moved in the frame that adds the message')
+  assert.equal(boxTop(), 628)
+  const left = []
+  while (ghost()) {
+    left.push([(rowTop() - 436) / 124, (boxTop() - 484) / 144])
+    frame()
+  }
+  for (const [history, message] of left) {
+    assert.ok(Math.abs(history - message) < 0.01, `both have the same part of the way left, got ${history} and ${message}`)
+  }
+  assert.equal(rowTop(), 436)
+  assert.equal(list.style.transform, '')
+})
+
+test('a reply that arrives mid-flight moves neither the message nor the history at once', () => {
+  const { rowTop, boxTop, scroll } = sendBelowHistory()
+  for (let step = 0; step < 21; step++) frame()
+  const before = [rowTop(), boxTop()]
+  const observed = [rowTop(), boxTop()]
+  // The reply grows a row, and DSH scrolls from its resize observer, after this frame's own callbacks.
+  scroll(49)
+  resize()
+  assert.ok(Math.abs(rowTop() - before[0]) <= 1, 'the history is where the last frame had it')
+  assert.ok(Math.abs(boxTop() - before[1]) <= 1, 'so is the message')
+  let steps = 0
+  for (; ghost(); steps++) {
+    assert.ok(Math.abs(rowTop() - observed[0]) < 14 && Math.abs(boxTop() - observed[1]) < 14, 'no frame jumps')
+    observed.splice(0, 2, rowTop(), boxTop())
+    frame()
+    assert.ok(steps < 40)
+  }
+  assert.equal(observed[1], 435, 'the message still lands on its final place')
+  assert.equal(rowTop(), 387)
+})
+
+test('a list that DSH or the reader is scrolling is not moved a second time', () => {
+  const native = sendBelowHistory({ nativeMotion: true })
+  assert.equal(native.rowTop(), 436)
+  assert.equal(native.list.style.transform, '')
+  assert.equal(native.boxTop(), 628, 'the message still leaves from the composer')
+  page.unmount()
+  page.unload()
+
+  const { rowTop, scroll } = sendBelowHistory()
+  for (let step = 0; step < 10; step++) frame()
+  const before = rowTop()
+  document.dispatchEvent(new window.Event('wheel'))
+  scroll(-60)
+  resize()
+  assert.equal(rowTop(), before + 60, 'the list follows the reader')
+})
+
+test('the history leaves from where it was painted, not from where a cleared draft put it in between', () => {
+  page = mount()
+  page.render({ blank: false, history: 300, phase: 'sending' })
+  frame()
+  page.render({ blank: false, history: 272, phase: 'sending' })
+  resize()
+  page.render({ blank: false, history: 478, phase: 'sending' })
+  page.render({ blank: false, history: 354, submissions: transcript, bubble: { kind: 'echo', rect: [860, 402, 180, 42] } })
+  assert.equal(rectOf($('[data-chat-flow-kind="turn-tail"]')).top, 272)
+})
+
+test('a failed send stops watching the chat', () => {
+  page = mount()
+  page.render({ blank: false, history: 560, phase: 'sending' })
+  page.render({ blank: false, history: 560 })
+  let steps = 0
+  for (; frames.length > 0; steps++) {
+    frame()
+    assert.ok(steps < 400)
+  }
+  assert.equal(observers.size, 0)
+})
+
+test('a history that was out of sight does not rush through the view', () => {
+  page = mount()
+  page.render({ blank: false, history: 2400, phase: 'sending' })
+  page.render({ blank: false, history: 436, submissions: transcript, bubble: { kind: 'echo', rect: [860, 484, 180, 42] } })
+  assert.ok(ghost())
+  assert.equal($('[data-chat-flow]').style.transform, '')
 })

@@ -57,7 +57,10 @@ function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
   // Accepted messages only; slash commands and failed sends never enter this list.
   const submissions = useSession(session => session.pendingSubmissions)
 
-  useLayoutEffect(() => () => { capture.current = undefined }, [sessionId])
+  useLayoutEffect(() => () => {
+    capture.current?.flight?.cancel()
+    capture.current = undefined
+  }, [sessionId])
 
   useLayoutEffect(() => {
     if (!sending) return
@@ -71,7 +74,8 @@ function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
     if (sent === undefined) return
     capture.current = undefined
     // A queued message waits in the dock above the composer, not in the chat.
-    if (sent.placement !== 'queued') flight?.land(sessionId)
+    if (sent.placement === 'queued') flight?.cancel()
+    else flight?.land(sessionId)
   }, [submissions, sessionId])
 
   return <span ref={anchor} hidden />
