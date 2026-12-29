@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 — 2026-12-29
+
+- Keep the phone composer preview in place during the first send.
+- Adopt shared web-drive profile harness in verify-web.
+- Reuse prefersReducedMotion from dsh-client-micro-ui.
+
 ## 0.1.2 — 2026-12-28
 
 - Slide the earlier messages up together with a new one instead of letting them jump ahead of it.
