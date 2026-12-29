@@ -105,11 +105,11 @@ interface Source extends Placed {
   /** Sent from the composer under a conversation, which stays in place. */
   readonly docked: boolean
   /**
-   * Sent from the DSH home screen: the composer frame slides down into the docked composer while
-   * only the text rises to the message. Other home pages keep carrying their whole card.
+   * Sent from the DSH home screen: only the text rises to the message.
+   * Other home pages keep carrying their whole card.
    */
   readonly split: boolean
-  /** Home-only pieces (headline, fish, workspace row) that fade out while the frame moves down. */
+  /** Home-only pieces (headline, fish, workspace row) that fade out as the text leaves. */
   readonly chrome: readonly ChromeSnapshot[]
 }
 
@@ -297,12 +297,13 @@ function canLandDocked(sessionId: string, bottom: number): boolean {
  * @param source - capture taken when the message was sent.
  * @param sessionId - Session whose newest bubble receives the box.
  * @param before - where the conversation stood before the message was added.
+ * @param slideFrame - move the real home card down when the destination is a full composer.
  * @param ended - called once, when the stand-in is gone.
  * @returns ends the flight at once.
  */
 function launch(
   host: HTMLElement, card: HTMLElement, source: Source, sessionId: string, before: Anchor | undefined,
-  ended: () => void,
+  slideFrame: boolean, ended: () => void,
 ): () => void {
   const root = conversationOf(sessionId)
   // Rules rather than inline styles: they also cover the element that replaces the echo. Opacity keeps the
@@ -312,7 +313,7 @@ function launch(
 ${root} ${MARK.message} { opacity: 0; }`
   // The flight draws the docked frame itself until the downward move starts.
   let seatHide: HTMLStyleElement | undefined
-  if (source.split) {
+  if (slideFrame) {
     seatHide = document.createElement('style')
     seatHide.className = 'dsh-fmm-seat-hide'
     seatHide.textContent = `${root} ${MARK.seat}:has(${MARK.card}) { visibility: hidden !important; }`
@@ -329,7 +330,9 @@ ${root} ${MARK.message} { opacity: 0; }`
   const messageRule = hide.sheet?.cssRules[1] as CSSStyleRule | undefined
 
   const origin = boxOf(host)
-  const chromeRuns: ChromeRun[] = source.chrome.map(item => {
+  // The phone seat keeps its status strip. Fade only pieces removed with the home.
+  const chrome = slideFrame ? source.chrome : source.chrome.filter(item => !item.source.isConnected)
+  const chromeRuns: ChromeRun[] = chrome.map(item => {
     const wrapper = document.createElement('div')
     wrapper.className = 'dsh-fmm-chrome'
     wrapper.style.left = `${item.box.left - origin.left}px`
@@ -423,7 +426,7 @@ ${root} ${MARK.message} { opacity: 0; }`
   }
 
   const startDown = (conversation: Element): void => {
-    if (!source.split || down !== undefined) return
+    if (!slideFrame || down !== undefined) return
     const seat = conversation.querySelector(MARK.seat)
     const composer = seat?.querySelector<HTMLElement>(MARK.card) ?? null
     if (composer === null) return
@@ -518,7 +521,7 @@ ${root} ${MARK.message} { opacity: 0; }`
     const to = target ?? source
     ghost.style.borderRadius = `${mix(source.surface.radius, to.surface.radius, progress)}px`
     if (source.split) {
-      if (target !== undefined) {
+      if (target !== undefined || !slideFrame) {
         // Only the text travels to the message; the bubble surface appears as it arrives.
         surface.style.backgroundColor = to.surface.background
         surface.style.opacity = String(ramp(0.45, 0.95, progress))
@@ -618,7 +621,7 @@ ${root} ${MARK.message} { opacity: 0; }`
   return stop
 }
 
-export function createFlightDeck(): FlightDeck {
+export function createFlightDeck(hasCollapsedComposer: () => boolean): FlightDeck {
   let layer: HTMLElement | undefined
   let stopCurrent: (() => void) | undefined
   let watch: RowWatch | undefined
@@ -660,7 +663,9 @@ export function createFlightDeck(): FlightDeck {
           used = true
           stopCurrent?.()
           if (source.docked && !canLandDocked(sessionId, source.box.top + source.box.height)) return
-          const own = launch(layer, card, source, sessionId, before, () => {
+          // The phone preview owns the frame from acceptance, even before its dock slot mounts.
+          const slideFrame = source.split && !hasCollapsedComposer()
+          const own = launch(layer, card, source, sessionId, before, slideFrame, () => {
             if (stopCurrent === own) stopCurrent = undefined
           })
           stop = own

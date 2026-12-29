@@ -4,9 +4,11 @@
 
 When you send a message, what you typed travels to the message’s place in the chat and turns into its bubble,
 instead of vanishing from one spot and appearing in another.
-The first message of a new conversation also slides its input frame down into the docked input box as the home heading,
-fish, and workspace row fade out; later messages lift out of the docked input box on their own,
-and the messages above slide up with them.
+The first message of a new conversation also slides its input frame down into the docked input box
+as the home heading, fish, and workspace row fade out.
+On phones with [Collapse composer](https://github.com/miorin-chan/dsh-mobile-composer-collapse) enabled,
+the single-line preview appears at the bottom immediately while the text travels to its bubble.
+Later messages lift out of the docked input box on their own, and the messages above slide up with them.
 
 Run `pnpm install` in the checkout to build it, then choose this directory in **Plugins → Add plugin**.
 There is nothing to set up. Turn the plugin off in **Plugins** to return to DSH’s own switch.

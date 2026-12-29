@@ -66,7 +66,7 @@ const ghost = () => $('.dsh-fmm-box')
 const bubbleOpacity = () => getComputedStyle($('[data-message-bubble]')).opacity
 
 /** One host page: the shell overlay, the home composer, and the state DSH drives them with. */
-function mount({ variant = 'main', text = 'Hello there', reduced = false } = {}) {
+function mount({ variant = 'main', text = 'Hello there', reduced = false, visibleDock = false } = {}) {
   const media = () => ({ matches: reduced })
   globalThis.matchMedia = media
   window.matchMedia = media
@@ -111,7 +111,8 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
               createElement('div', { 'data-composer-placeholder': '', 'data-rect': '316,414,668,24' }, 'Placeholder')),
             createElement(Probe, {
               sessionId: SESSION, useSession: select => select(session), useInput: select => select({ phase }),
-            }))))))
+            })),
+          visibleDock && createElement('div', { 'data-composer-dock': '', 'data-rect': '300,720,700,26' })))))
   }
   const roots = bundle.createRootManager()
   const mounted = roots.mount(createElement(Page, {}))
@@ -120,6 +121,7 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false } = {})
     slots: ctx.slots,
     services: {
       get: (name: string) => ctx.get(name),
+      set: ctx.setService,
     },
     render,
     unload: () => {
@@ -209,6 +211,45 @@ test('the home composer frame slides into the docked composer while its home pie
   assert.equal(placeholder.style.opacity, '')
   assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
   assert.equal(bubbleOpacity(), '')
+})
+
+test('a phone preview owns the seat from acceptance while the home text and chrome still animate', () => {
+  page = mount({ visibleDock: true })
+  page.render({ phase: 'sending' })
+  page.services.set('mobileComposerCollapse', { version: 1 })
+  page.render({ blank: false, submissions: transcript })
+  assert.ok(!$('.dsh-fmm-seat-hide'), 'the preview stays visible even before the echo arrives')
+  assert.equal($('[data-composer-seat] [data-composer-dock]').style.visibility, '', 'the retained status strip stays visible')
+  assert.ok(!$('.dsh-fmm-chrome [data-composer-dock]'))
+  assert.equal(ghost().style.transform, 'translate(300px, 400px)')
+  page.render({ blank: false, bubble: { kind: 'echo' } })
+  frame()
+  assert.equal($('.dsh-fmm-surface').style.opacity, '0')
+  assert.equal($('[data-chat-flow]').style.opacity, '0')
+  frame()
+  assert.ok(Number($('.dsh-fmm-chrome').style.opacity) < 1)
+  assert.notEqual(ghost().style.transform, 'translate(300px, 400px)')
+  let last
+  for (let step = 0; step < 60 && ghost(); step++) {
+    last = ghost().style.transform
+    assert.equal($('[data-composer-card]').style.transform, '')
+    assert.equal($('[data-composer-card]').style.width, '')
+    assert.equal($('[data-input-scroll]').style.height, '')
+    assert.equal($('[data-composer-placeholder]').style.opacity, '')
+    frame()
+  }
+  assert.equal(last, 'translate(860px, 90px)')
+  assert.ok(!ghost())
+  assert.equal(bubbleOpacity(), '')
+  assert.equal($('[data-chat-flow]').style.opacity, '')
+})
+
+test('an unrecognized collapse service keeps the usual home frame slide', () => {
+  page = mount()
+  page.services.set('mobileComposerCollapse', { version: 2 })
+  page.render({ phase: 'sending' })
+  page.render({ blank: false, submissions: transcript, bubble: { kind: 'echo' } })
+  assert.equal($('[data-composer-card]').style.transform, 'translate(0px, -220px)')
 })
 
 test('a home piece keeps the look it takes from the page without copying every computed style', () => {
