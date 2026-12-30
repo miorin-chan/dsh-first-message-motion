@@ -14,7 +14,7 @@
  */
 import { prefersReducedMotion } from '@miorin/dsh-client-micro-ui/media'
 import {
-  advance, canCatchUp, catchUp, HOLD_MS, landed, mapBox, mix, progressOf, ramp, TAKEOFF, type Box, type Clock,
+  advance, canCatchUp, catchUp, HOLD_MS, landed, mapBox, mix, progressOf, ramp, settle, TAKEOFF, type Box, type Clock,
 } from '../lib/motion.js'
 
 const BUBBLE = '[data-message-bubble]'
@@ -289,19 +289,27 @@ function launch(
   const hide = document.createElement('style')
   hide.textContent = `${root} ${MARK.message} ${MARK.bubble} { opacity: 0 !important; }
 ${root} ${MARK.message} { opacity: 0; }`
-  // Clip the rising input inside the stationary seat. Otherwise the moving controls extend
-  // the scroll range and DSH immediately scrolls down by the same amount.
+  // The sticky seat is flush with the card. Clip inside it, leaving enough room for the
+  // top shadow without moving the seat or creating a hit area over the transcript.
   const dock = source.origin === 'home' ? document.createElement('style') : undefined
   const seatSelector = `${root} ${MARK.seat}`
   const input = `${seatSelector} :has(> [data-composer-card])`
+  let dockStyle: CSSStyleDeclaration | undefined
+  let dockClock = TAKEOFF
   const showDock = (): void => {
     if (!dock) return
     if (!rise) { dock.remove(); return }
+    const stack = `${seatSelector} :has(> * [data-composer-card])`
     dock.textContent = `
-      ${seatSelector} { overflow: clip; }
-      ${input} {
-        animation: dsh-fmm-rise 300ms cubic-bezier(0.22, 0.78, 0.25, 1) 72ms backwards;
-      }`
+      ${input} { translate: 0 100%; opacity: 0; }
+      ${stack} {
+        overflow: clip;
+        padding-top: 32px;
+        margin-top: -32px;
+        pointer-events: none;
+      }
+      :where(${stack} > *) { pointer-events: auto; }`
+    dockStyle = (dock.sheet?.cssRules[0] as CSSStyleRule | undefined)?.style
   }
   if (dock) {
     host.append(dock)
@@ -520,6 +528,19 @@ ${root} ${MARK.message} { opacity: 0; }`
     place(conversation)
     shown = Math.max(shown, progressOf(clock))
     dress(shown, scroller, seat)
+    // Start on acceptance even if the bubble mounts late. Use the same capped frame steps
+    // as the flight so cleanup never cuts off the entrance or rewinds it on a retarget.
+    if (dockStyle) {
+      dockClock = advance(dockClock, step)
+      const amount = settle((dockClock.total - 36) / 350)
+      if (amount === 1) {
+        dock?.remove()
+        dockStyle = undefined
+      } else {
+        dockStyle.translate = `0 ${(1 - amount) * 100}%`
+        dockStyle.opacity = String(amount)
+      }
+    }
     frame = requestAnimationFrame(tick)
   }
 

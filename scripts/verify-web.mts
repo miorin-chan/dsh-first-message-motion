@@ -28,6 +28,9 @@ interface Frame {
   readonly dockOpacity: number
   readonly dockVisible: boolean
   readonly scrollRange: number
+  readonly shadowRoom: number
+  readonly dockCapturesAbove: boolean
+  readonly cardInteractive: boolean
   readonly floor: number
   readonly surface: { color: string, radius: string, shadow: string, opacity: number } | null
   readonly chrome: readonly number[]
@@ -117,12 +120,27 @@ const RECORD = `(() => {
     if (!ids.has(element)) ids.set(element, count++)
     return ids.get(element)
   }
+  // A sticky seat can cut the upper hairline and shadow even when every card rect is correct.
+  const shadowRoom = card => {
+    const top = card.getBoundingClientRect().top
+    let edge = 0
+    for (let node = card.parentElement; node; node = node.parentElement) {
+      const style = getComputedStyle(node)
+      if (style.display !== 'contents' && style.overflowY !== 'visible') {
+        edge = Math.max(edge, node.getBoundingClientRect().top)
+      }
+    }
+    return top - edge
+  }
   const opacity = element => Number(getComputedStyle(element).opacity)
   const mark = document.body.appendChild(document.createElement('i'))
   const paint = at => {
     const host = document.querySelector('.dsh-fmm-layer')
     const list = document.querySelector('[data-chat-flow]')
     const card = document.querySelector('[data-composer-card]')
+    const seat = card?.closest('[data-composer-seat]')
+    const bounds = seat?.getBoundingClientRect()
+    const hit = offset => bounds && document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + offset)
     const box = document.querySelector('.dsh-fmm-box')
     const surface = box?.querySelector('.dsh-fmm-surface') ?? card
     const scroll = document.querySelector('[data-conversation-scroll]')
@@ -136,6 +154,9 @@ const RECORD = `(() => {
       cardVisible: card?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ?? false,
       dockOpacity: card ? opacity(card.parentElement) : 0,
       dockVisible: card?.parentElement.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ?? false,
+      shadowRoom: card ? shadowRoom(card) : 0,
+      dockCapturesAbove: seat?.contains(hit(-12)) ?? false,
+      cardInteractive: card?.contains(hit(22)) ?? false,
       scrollRange: scroll ? scroll.scrollHeight - scroll.clientHeight : 0,
       floor: scroll?.getBoundingClientRect().bottom ?? 0,
       surface: surface && {
@@ -252,9 +273,21 @@ function assertFlight(frames: Frame[], motion: ListMotion = 'still') {
     assert.ok(start >= 0, 'the chat composer starts below the viewport')
     assert.ok(flight.slice(0, start).every(frame => !frame.dockVisible), 'the status strip waits for acceptance')
     const rise = flight.slice(start)
+    const handoff = frames.slice(first + flight.length, first + flight.length + 5)
+    assert.ok(handoff.length >= 3, 'record the frames after the handoff')
+    const clearance = Math.min(24, handoff.at(-1)!.shadowRoom)
+    assert.ok([...rise, ...handoff].every(frame => frame.shadowRoom >= clearance - 0.5),
+      'the upper shadow must not suddenly appear when the flight is removed')
+    assert.ok(rise.every(frame => !frame.dockCapturesAbove), 'shadow clearance never blocks clicks in the chat')
+    assert.ok(rise.at(-1)!.cardInteractive, 'the settled card accepts input before cleanup')
+    assert.ok(handoff.every(frame => frame.dockVisible && frame.dockOpacity === 1 && near(frame.card!, dockedCard, 1)),
+      'the dock remains fully visible at rest after cleanup')
     assert.ok(rise.filter(frame => frame.dockOpacity > 0 && frame.dockOpacity < 1).length >= 2, 'the composer fades in')
     for (const [i, frame] of rise.entries()) {
       const previous = rise[Math.max(0, i - 1)]
+      const step = Math.max(1000 / 60, frame.at - previous.at)
+      const speed = (previous.card![1] - frame.card![1]) * (1000 / 60) / step
+      assert.ok(speed <= (frame.floor - dockedCard[1]) * 0.13, `the dock rose too fast: ${speed}px per frame`)
       assert.ok(frame.dockOpacity >= previous.dockOpacity, 'the dock grows clearer without blinking')
       assert.ok(frame.card![1] <= previous.card![1] + 1 && frame.card![1] >= dockedCard[1] - 1,
         'the dock rises without overshoot')

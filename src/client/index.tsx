@@ -30,10 +30,6 @@ declare module '@deepseek-ai/cordis' {
 }
 
 const STYLES = `
-@keyframes dsh-fmm-rise {
-  from { translate: 0 100%; opacity: 0; }
-  to { translate: 0 0; opacity: 1; }
-}
 .dsh-fmm-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none !important; }
 .dsh-fmm-box { position: absolute; left: 0; top: 0; contain: layout style; will-change: transform, width, height; }
 .dsh-fmm-box::before { content: ''; position: absolute; inset: 0; border-radius: inherit;

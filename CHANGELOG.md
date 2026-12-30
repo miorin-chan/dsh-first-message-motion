@@ -4,6 +4,7 @@
 
 - Keep the first message at its starting point until the chat is ready, even when the home closes early.
 - Turn the home input box into the first message bubble and bring the chat input up from the bottom.
+- Ease the chat input into place and keep its top edge and shadow visible as the animation ends.
 
 ## 0.1.4 — 2026-12-30
 
