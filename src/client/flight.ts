@@ -56,7 +56,7 @@ const WATCH_MS = 5000
 const READER_SCROLL = ['wheel', 'touchmove'] as const
 
 export interface Flight {
-  /** Keep the captured home text in place if the shell opens before acceptance. */
+  /** Keep the captured home card in place if the shell opens before acceptance. */
   hold(sessionId: string): void
   /** The message was accepted by this Session: show the stand-in and fly to its newest bubble. */
   land(sessionId: string): void
@@ -102,7 +102,7 @@ interface Placed {
 }
 
 interface Source extends Placed {
-  /** Only external home pages carry their whole card to the message. */
+  /** The home card flies as a whole. Later sends only lift the draft area. */
   readonly origin: 'home' | 'docked' | 'external'
   /** Home-only pieces (headline, fish, workspace row) that fade out as the text leaves. */
   readonly chrome: readonly ChromeSnapshot[]
@@ -275,12 +275,13 @@ interface RunningFlight {
  * @param sessionId - Session whose newest bubble receives the box.
  * @param before - where the conversation stood before the message was added.
  * @param pending - the shell opened before the local request was accepted.
+ * @param rise - whether a full composer enters below the home card.
  * @param ended - called once, when the stand-in is gone.
  * @returns controls for the pending or accepted flight.
  */
 function launch(
   host: HTMLElement, card: HTMLElement, source: Source, sessionId: string, before: Anchor | undefined,
-  pending: boolean, ended: () => void,
+  pending: boolean, rise: boolean, ended: () => void,
 ): RunningFlight {
   const root = conversationOf(sessionId)
   // Rules rather than inline styles: they also cover the element that replaces the echo. Opacity keeps the
@@ -288,11 +289,26 @@ function launch(
   const hide = document.createElement('style')
   hide.textContent = `${root} ${MARK.message} ${MARK.bubble} { opacity: 0 !important; }
 ${root} ${MARK.message} { opacity: 0; }`
-  // Only the real card can still contain the original draft. Keep the phone preview and status strip visible.
-  const draftHide = pending ? document.createElement('style') : undefined
-  if (draftHide) {
-    draftHide.textContent = `${root} [data-composer-card] { visibility: hidden !important; }`
-    host.append(draftHide)
+  // Clip the rising input inside the stationary seat. Otherwise the moving controls extend
+  // the scroll range and DSH immediately scrolls down by the same amount.
+  const dock = source.origin === 'home' ? document.createElement('style') : undefined
+  const seatSelector = `${root} ${MARK.seat}`
+  const input = `${seatSelector} :has(> [data-composer-card])`
+  const showDock = (): void => {
+    if (!dock) return
+    if (!rise) { dock.remove(); return }
+    dock.textContent = `
+      ${seatSelector} { overflow: clip; }
+      ${input} {
+        animation: dsh-fmm-rise 300ms cubic-bezier(0.22, 0.78, 0.25, 1) 72ms backwards;
+      }`
+  }
+  if (dock) {
+    host.append(dock)
+    if (pending) {
+      const hidden = rise ? `${input}, ${root} [data-composer-card]` : `${root} [data-composer-card]`
+      dock.textContent = `${hidden} { visibility: hidden !important; }`
+    } else showDock()
   }
   const ghost = document.createElement('div')
   ghost.className = 'dsh-fmm-box'
@@ -358,7 +374,7 @@ ${root} ${MARK.message} { opacity: 0; }`
     document.removeEventListener('visibilitychange', stop)
     for (const type of READER_SCROLL) document.removeEventListener(type, onReaderScroll, true)
     hide.remove()
-    draftHide?.remove()
+    dock?.remove()
     ghost.remove()
     for (const wrapper of chromeRuns) wrapper.remove()
     restoreList()
@@ -428,20 +444,14 @@ ${root} ${MARK.message} { opacity: 0; }`
   const dress = (progress: number, scroller: Element | null, seat: Element | null): void => {
     const to = target ?? source
     ghost.style.borderRadius = `${mix(source.surface.radius, to.surface.radius, progress)}px`
-    if (source.origin === 'home') {
-      // Only the text travels to the message; the bubble surface appears as it arrives.
-      surface.style.backgroundColor = to.surface.background
-      surface.style.opacity = String(ramp(0.45, 0.95, progress))
-      ghost.style.setProperty('--dsh-fmm-shadow', to.surface.shadow)
-      ghost.style.setProperty('--dsh-fmm-shadow-opacity', String(ramp(0.45, 0.95, progress)))
-    } else {
-      surface.style.backgroundColor =
-        `color-mix(in srgb, ${to.surface.background} ${progress * 100}%, ${source.surface.background})`
-      surface.style.opacity = '1'
-      ghost.style.setProperty('--dsh-fmm-shadow', source.surface.shadow)
-      // While it waits above the card itself, the card already casts the shadow.
-      ghost.style.setProperty('--dsh-fmm-shadow-opacity', target === undefined && card.isConnected ? '0' : String(1 - progress))
-    }
+    surface.style.backgroundColor = progress === 0 ? source.surface.background
+      : progress === 1 ? to.surface.background
+      : `color-mix(in srgb, ${to.surface.background} ${progress * 100}%, ${source.surface.background})`
+    surface.style.opacity = '1'
+    ghost.style.setProperty('--dsh-fmm-shadow', source.surface.shadow)
+    // An external home may still paint its own shadow while the conversation opens.
+    const covered = source.origin === 'external' && target === undefined && card.isConnected
+    ghost.style.setProperty('--dsh-fmm-shadow-opacity', covered ? '0' : String(1 - progress))
     for (const wrapper of chromeRuns) wrapper.style.opacity = String(1 - ramp(0, 0.35, progress))
     // The chat opens where the home was, so its rows come in as the home pieces go out.
     if (list !== undefined && (source.origin === 'home' || (source.origin === 'external' && target !== undefined))) {
@@ -519,14 +529,15 @@ ${root} ${MARK.message} { opacity: 0; }`
   tick()
   return {
     accept() {
+      if (done) return
       pending = false
-      draftHide?.remove()
+      showDock()
     },
     stop,
   }
 }
 
-export function createFlightDeck(): FlightDeck {
+export function createFlightDeck(hasCollapsedComposer: () => boolean): FlightDeck {
   let layer: HTMLElement | undefined
   let stopCurrent: (() => void) | undefined
   let watch: RowWatch | undefined
@@ -563,7 +574,8 @@ export function createFlightDeck(): FlightDeck {
         if (layer === undefined || document.hidden) return
         stopCurrent?.()
         if (source.origin === 'docked' && !canLandDocked(sessionId, source.box.top + source.box.height)) return
-        const own = launch(layer, card, source, sessionId, before, pending, () => {
+        const rise = source.origin === 'home' && !hasCollapsedComposer()
+        const own = launch(layer, card, source, sessionId, before, pending, rise, () => {
           if (stopCurrent === own.stop) stopCurrent = undefined
         })
         running = own

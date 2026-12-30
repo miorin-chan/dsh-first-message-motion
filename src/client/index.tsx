@@ -23,7 +23,17 @@ const LAYER_SLOT = 'shell.overlay'
 const CARD = '[data-composer-card]'
 const MAIN = '[data-conversation-variant="main"]'
 
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    mobileComposerCollapse: { readonly version: number }
+  }
+}
+
 const STYLES = `
+@keyframes dsh-fmm-rise {
+  from { translate: 0 100%; opacity: 0; }
+  to { translate: 0 0; opacity: 1; }
+}
 .dsh-fmm-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none !important; }
 .dsh-fmm-box { position: absolute; left: 0; top: 0; contain: layout style; will-change: transform, width, height; }
 .dsh-fmm-box::before { content: ''; position: absolute; inset: 0; border-radius: inherit;
@@ -101,7 +111,7 @@ function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
 }
 
 export function apply(ctx: Context): void {
-  const deck = createFlightDeck()
+  const deck = createFlightDeck(() => ctx.get('mobileComposerCollapse')?.version === 1)
   ctx.effect(() => () => { deck.dispose() }, `${ID}: flight`)
   ctx.effect(() => ctx.provide(SERVICE, createService(deck)), `${ID}: service`)
   ctx.effect(() => ctx.slots.inject(LAYER_SLOT, () => ctx.slots.register({

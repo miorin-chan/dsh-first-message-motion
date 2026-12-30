@@ -248,8 +248,9 @@ test('rejection and cancellation release an early home handoff and ignore late e
   }
 })
 
-test('an accepted home send leaves the bottom composer and its status strip in place', () => {
+test('the phone preview keeps its status strip while the full home card flies', () => {
   page = mount({ visibleDock: true })
+  page.services.set('mobileComposerCollapse', { version: 1 })
   page.render({ phase: 'sending' })
   page.render({ blank: false, inbox: transcript })
   assert.equal(getComputedStyle($('[data-composer-card]')).visibility, 'visible')
@@ -258,7 +259,8 @@ test('an accepted home send leaves the bottom composer and its status strip in p
   assert.equal(ghost().style.transform, 'translate(300px, 400px)')
   page.render({ blank: false, bubble: { kind: 'echo' } })
   frame()
-  assert.equal($('.dsh-fmm-surface').style.opacity, '0')
+  assert.equal($('.dsh-fmm-surface').style.opacity, '1')
+  assert.equal(ghost().style.getPropertyValue('--dsh-fmm-shadow-opacity'), '1')
   assert.equal($('[data-chat-flow]').style.opacity, '0')
   frame()
   assert.ok(Number($('.dsh-fmm-chrome').style.opacity) < 1)
@@ -302,7 +304,8 @@ test('the box waits for a message that renders later, and gives up when none com
   assert.equal(ghost().style.transform, 'translate(300px, 400px)')
   assert.equal(getComputedStyle($('[data-composer-card]')).visibility, 'visible')
   assert.equal($('[data-composer-card]').style.transform, '')
-  assert.equal($('.dsh-fmm-surface').style.opacity, '0', 'only the text waits at the home position')
+  assert.equal($('.dsh-fmm-surface').style.opacity, '1', 'the full surface waits at the home position')
+  assert.equal(ghost().style.getPropertyValue('--dsh-fmm-shadow-opacity'), '1')
   assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 2)
   page.render({ blank: false, bubble: { kind: 'node' } })
   frame()
@@ -335,6 +338,7 @@ test('leaving the conversation, hiding the page, or unloading ends the flight at
     assert.ok(ghost(), name)
     end()
     assert.ok(!ghost(), name)
+    assert.equal($('.dsh-fmm-layer').childElementCount, 0, name)
     assert.equal(frames.length, 0, name)
     page.unmount()
     page.unload()

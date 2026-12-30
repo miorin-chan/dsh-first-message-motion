@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Keep the first message at its starting point until the chat is ready, even when the home closes early.
-- Show the composer directly at the bottom while the message travels to its bubble.
+- Turn the home input box into the first message bubble and bring the chat input up from the bottom.
 
 ## 0.1.4 — 2026-12-30
 

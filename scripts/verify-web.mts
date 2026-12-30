@@ -25,6 +25,11 @@ interface Frame {
   readonly scrollTop: number | null
   readonly card: Rect | null
   readonly cardVisible: boolean
+  readonly dockOpacity: number
+  readonly dockVisible: boolean
+  readonly scrollRange: number
+  readonly floor: number
+  readonly surface: { color: string, radius: string, shadow: string, opacity: number } | null
   readonly chrome: readonly number[]
   readonly pieces: readonly Piece[]
   readonly draft: Rect | null
@@ -117,14 +122,28 @@ const RECORD = `(() => {
   const paint = at => {
     const host = document.querySelector('.dsh-fmm-layer')
     const list = document.querySelector('[data-chat-flow]')
+    const card = document.querySelector('[data-composer-card]')
+    const box = document.querySelector('.dsh-fmm-box')
+    const surface = box?.querySelector('.dsh-fmm-surface') ?? card
+    const scroll = document.querySelector('[data-conversation-scroll]')
     const texts = [...document.querySelectorAll('.dsh-fmm-text')].sort((a, b) => opacity(b) - opacity(a))
     const inset = host?.style.clipPath.match(/inset\\([^ ]+ [^ ]+ ([-\\d.]+)px/)
     frames.push({
       at,
       phase: document.querySelector('[data-conversation-variant="main"]')?.dataset.contentPhase,
-      scrollTop: document.querySelector('[data-conversation-scroll]')?.scrollTop ?? null,
-      card: rect(document.querySelector('[data-composer-card]')),
-      cardVisible: document.querySelector('[data-composer-card]')?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ?? false,
+      scrollTop: scroll?.scrollTop ?? null,
+      card: rect(card),
+      cardVisible: card?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ?? false,
+      dockOpacity: card ? opacity(card.parentElement) : 0,
+      dockVisible: card?.parentElement.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ?? false,
+      scrollRange: scroll ? scroll.scrollHeight - scroll.clientHeight : 0,
+      floor: scroll?.getBoundingClientRect().bottom ?? 0,
+      surface: surface && {
+        color: getComputedStyle(surface).backgroundColor,
+        radius: getComputedStyle(box ?? card).borderTopLeftRadius,
+        shadow: box ? getComputedStyle(box, '::before').boxShadow : getComputedStyle(card).boxShadow,
+        opacity: opacity(surface),
+      },
       chrome: [...document.querySelectorAll('.dsh-fmm-chrome')].map(opacity),
       pieces: pieces(),
       draft: rect(document.querySelector('[data-input-scroll]')),
@@ -220,13 +239,27 @@ function assertFlight(frames: Frame[], motion: ListMotion = 'still') {
   const cards = flight.map(frame => frame.card)
   assert.ok(cards.every(card => card !== null), 'the docked composer frame is present during the flight')
   if (before === 0) {
-    assert.ok(flight.every(frame => !frame.cardVisible || near(frame.card!, dockedCard, 1)),
-      'the home composer never slides into the dock')
+    assert.ok(near(flight[0].box!, homeCard, 0.5), 'the whole home frame leaves from its original bounds')
+    assert.deepEqual(flight[0].surface, frames[first - 1].surface, 'the home surface and shadow survive the handoff')
+    assert.ok(flight.every(frame => frame.surface?.opacity === 1), 'the moving frame stays solid')
     assert.ok(flight.every(frame => !frame.cardVisible || frame.draftText === null),
       'the old draft never flashes in the dock')
-    const docked = flight.findIndex(frame => frame.cardVisible)
-    assert.ok(docked >= 0 && flight.slice(docked).every(frame => frame.cardVisible),
-      'the dock stays visible once the pending draft clears')
+    assert.ok(!flight[0].dockVisible, 'the chat composer and status strip stay hidden at takeoff')
+    if (motion === 'still' && landed.scrollRange === 0) {
+      assert.ok(flight.every(frame => frame.scrollRange === 0), 'the entrance never extends the scroll range')
+    }
+    const start = flight.findIndex(frame => frame.dockOpacity === 0 && frame.card![1] >= frame.floor - 1)
+    assert.ok(start >= 0, 'the chat composer starts below the viewport')
+    assert.ok(flight.slice(0, start).every(frame => !frame.dockVisible), 'the status strip waits for acceptance')
+    const rise = flight.slice(start)
+    assert.ok(rise.filter(frame => frame.dockOpacity > 0 && frame.dockOpacity < 1).length >= 2, 'the composer fades in')
+    for (const [i, frame] of rise.entries()) {
+      const previous = rise[Math.max(0, i - 1)]
+      assert.ok(frame.dockOpacity >= previous.dockOpacity, 'the dock grows clearer without blinking')
+      assert.ok(frame.card![1] <= previous.card![1] + 1 && frame.card![1] >= dockedCard[1] - 1,
+        'the dock rises without overshoot')
+    }
+    assert.ok(near(rise.at(-1)!.card!, dockedCard, 1) && rise.at(-1)!.dockOpacity === 1, 'the dock settles before landing')
     assert.ok(flight[0].chrome.length >= 1, 'the home heading and workspace pieces stay visible at the start')
     const home = frames[first - 1].pieces
     const copies = flight[0].pieces
@@ -240,6 +273,7 @@ function assertFlight(frames: Frame[], motion: ListMotion = 'still') {
     assert.ok(flight.at(-1)!.chrome.every(opacity => opacity <= 0.05), 'the home pieces have faded out')
   } else {
     assert.ok(cards.every(card => near(card!, dockedCard, 1)), 'later sends leave the docked composer in place')
+    assert.ok(flight.every(frame => frame.dockOpacity === 1), 'later sends never replay the entrance')
     assert.ok(flight.every(frame => frame.chrome.length === 0), 'later sends show no home pieces')
   }
   if (before > 0) {
