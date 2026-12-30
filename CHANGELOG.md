@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 — 2026-12-30
+
+- Animate only newly submitted local messages, even when an older inbox item becomes visible again.
+
 ## 0.1.3 — 2026-12-29
 
 - Keep the phone composer preview in place during the first send.
