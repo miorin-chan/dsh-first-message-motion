@@ -84,10 +84,10 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false, visibl
   }, createElement('div', { 'data-message-bubble': '', 'data-rect': rect.join() }, text),
   createElement('time', null, '02:28'))
   function Page({
-    blank = true, phase = 'plain', submissions = [], bubble, earlier = false, away = false, queuedEcho = false,
+    blank = true, phase = 'plain', inbox = emptyInbox, bubble, earlier = false, away = false, queuedEcho = false,
     history, nativeMotion = false,
   }) {
-    const session = { blank, pendingSubmissions: submissions }
+    const session = { blank, inbox }
     return createElement('main', null,
       createElement(Layer),
       createElement('section', {
@@ -132,7 +132,10 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false, visibl
   }
 }
 
-const transcript = [{ placement: 'transcript' }]
+const emptyInbox = { queue: [], admitting: [], steering: [], latestLocalChat: null }
+const transcript = {
+  ...emptyInbox, admitting: [{ requestId: 'request-1' }], latestLocalChat: { requestId: 'request-1', steers: false },
+}
 let page
 beforeEach(() => { hidden = false; frames = [] })
 afterEach(() => { page?.unmount(); page?.unload(); page = undefined })
@@ -141,7 +144,7 @@ function send(options) {
   page = mount(options)
   page.render({ phase: 'sending' })
   assert.ok(!ghost(), 'sending alone changes nothing on screen')
-  page.render({ blank: false, submissions: transcript, bubble: { kind: 'echo' } })
+  page.render({ blank: false, inbox: transcript, bubble: { kind: 'echo' } })
 }
 
 test('registers one probe and one layer, and releases both', () => {
@@ -217,7 +220,7 @@ test('a phone preview owns the seat from acceptance while the home text and chro
   page = mount({ visibleDock: true })
   page.render({ phase: 'sending' })
   page.services.set('mobileComposerCollapse', { version: 1 })
-  page.render({ blank: false, submissions: transcript })
+  page.render({ blank: false, inbox: transcript })
   assert.ok(!$('.dsh-fmm-seat-hide'), 'the preview stays visible even before the echo arrives')
   assert.equal($('[data-composer-seat] [data-composer-dock]').style.visibility, '', 'the retained status strip stays visible')
   assert.ok(!$('.dsh-fmm-chrome [data-composer-dock]'))
@@ -248,7 +251,7 @@ test('an unrecognized collapse service keeps the usual home frame slide', () => 
   page = mount()
   page.services.set('mobileComposerCollapse', { version: 2 })
   page.render({ phase: 'sending' })
-  page.render({ blank: false, submissions: transcript, bubble: { kind: 'echo' } })
+  page.render({ blank: false, inbox: transcript, bubble: { kind: 'echo' } })
   assert.equal($('[data-composer-card]').style.transform, 'translate(0px, -220px)')
 })
 
@@ -289,7 +292,7 @@ test('hiding the page mid-move restores the docked composer at once', () => {
 test('the box waits for a message that renders later, and gives up when none comes', () => {
   page = mount()
   page.render({ phase: 'sending' })
-  page.render({ blank: false, submissions: transcript })
+  page.render({ blank: false, inbox: transcript })
   for (let step = 0; step < 10; step++) frame()
   assert.equal(ghost().style.transform, 'translate(300px, 400px)')
   assert.ok($('.dsh-fmm-seat-hide'), 'the docked frame waits out of sight until the move can start')
@@ -306,7 +309,7 @@ test('the box waits for a message that renders later, and gives up when none com
   page.unload()
   page = mount()
   page.render({ phase: 'sending' })
-  page.render({ blank: false, submissions: transcript })
+  page.render({ blank: false, inbox: transcript })
   for (let step = 0; step < 120; step++) frame()
   assert.ok(!ghost())
   assert.equal(frames.length, 0)
@@ -357,12 +360,26 @@ test('sends that open no message, and other surfaces, stay untouched', () => {
   page = undefined
 })
 
+test('a refresh of an existing local inbox row does not start a flight', () => {
+  page = mount()
+  const inbox = { ...transcript, steering: [{ requestId: 'request-2' }], latestLocalChat: { requestId: 'request-2', steers: true } }
+  page.render({ blank: false, phase: 'sending', inbox })
+  page.render({ blank: false, inbox: structuredClone(inbox), bubble: { kind: 'echo' } })
+  assert.ok(!ghost())
+  // The newer steering echo retires, revealing the existing admitting row as the latest again.
+  page.render({ blank: false, inbox: structuredClone(transcript), bubble: { kind: 'echo' } })
+  assert.ok(!ghost())
+})
+
 test('a later message leaves the text area and covers only its own bubble', () => {
-  for (const placement of ['transcript', 'steering']) {
+  for (const placement of ['admitting', 'steering']) {
     page = mount()
-    page.render({ blank: false, earlier: true, phase: 'sending', queuedEcho: true })
+    const queue = [{ requestId: 'another' }]
+    page.render({ blank: false, earlier: true, phase: 'sending', queuedEcho: true, inbox: { ...emptyInbox, queue } })
     page.render({
-      blank: false, earlier: true, queuedEcho: true, submissions: [{ placement }], bubble: { kind: 'echo' },
+      blank: false, earlier: true, queuedEcho: true, bubble: { kind: 'echo' },
+      inbox: { ...emptyInbox, queue, [placement]: [{ requestId: 'request-2' }],
+        latestLocalChat: { requestId: 'request-2', steers: placement === 'steering' } },
     })
     assert.equal(ghost().style.transform, 'translate(300px, 628px)', placement)
     assert.equal(ghost().style.height, '36px')
@@ -391,15 +408,15 @@ test('a later message leaves the text area and covers only its own bubble', () =
 
 test('a later message that is queued, off-screen below, or sent while another view covers the chat does not fly', () => {
   for (const scenario of [
-    { name: 'queued', submissions: [{ placement: 'queued' }], queuedEcho: true },
-    { name: 'other-view-with-queue-echo', submissions: [{ placement: 'transcript' }], queuedEcho: true },
-    { name: 'offscreen-below', submissions: [{ placement: 'transcript' }], bubble: { kind: 'echo', rect: [860, 820, 180, 42] } },
-    { name: 'offscreen-above', submissions: [{ placement: 'transcript' }], bubble: { kind: 'echo', rect: [860, 10, 180, 42] } },
+    { name: 'queued', inbox: { ...emptyInbox, queue: [{ requestId: 'request-1' }] }, queuedEcho: true },
+    { name: 'other-view-with-queue-echo', inbox: transcript, queuedEcho: true },
+    { name: 'offscreen-below', inbox: transcript, bubble: { kind: 'echo', rect: [860, 820, 180, 42] } },
+    { name: 'offscreen-above', inbox: transcript, bubble: { kind: 'echo', rect: [860, 10, 180, 42] } },
   ]) {
     page = mount()
     page.render({ blank: false, earlier: true, phase: 'sending', queuedEcho: scenario.queuedEcho })
     page.render({
-      blank: false, earlier: true, queuedEcho: scenario.queuedEcho, submissions: scenario.submissions, bubble: scenario.bubble,
+      blank: false, earlier: true, queuedEcho: scenario.queuedEcho, inbox: scenario.inbox, bubble: scenario.bubble,
     })
     assert.ok(!ghost(), scenario.name)
     assert.equal(frames.length, 0, scenario.name)
@@ -435,7 +452,7 @@ test('another home page can lift its own card, which waits for the conversation 
 test('leaving the conversation before its message loads ends the wait', () => {
   page = mount()
   page.render({ phase: 'sending' })
-  page.render({ blank: false, submissions: transcript })
+  page.render({ blank: false, inbox: transcript })
   frame()
   assert.ok(ghost())
   page.render({ blank: false, away: true })
@@ -496,7 +513,7 @@ function sendBelowHistory(props = {}) {
   page = mount()
   const chat = { blank: false, ...props }
   page.render({ ...chat, history: 560, phase: 'sending' })
-  page.render({ ...chat, history: 436, submissions: transcript, bubble: { kind: 'echo', rect: [860, 484, 180, 42] } })
+  page.render({ ...chat, history: 436, inbox: transcript, bubble: { kind: 'echo', rect: [860, 484, 180, 42] } })
   const row = $('[data-chat-flow-kind="turn-tail"]')
   return {
     list: $('[data-chat-flow]'),
@@ -569,7 +586,7 @@ test('the history leaves from where it was painted, not from where a cleared dra
   page.render({ blank: false, history: 272, phase: 'sending' })
   resize()
   page.render({ blank: false, history: 478, phase: 'sending' })
-  page.render({ blank: false, history: 354, submissions: transcript, bubble: { kind: 'echo', rect: [860, 402, 180, 42] } })
+  page.render({ blank: false, history: 354, inbox: transcript, bubble: { kind: 'echo', rect: [860, 402, 180, 42] } })
   assert.equal(rectOf($('[data-chat-flow-kind="turn-tail"]')).top, 272)
 })
 
@@ -588,7 +605,7 @@ test('a failed send stops watching the chat', () => {
 test('a history that was out of sight does not rush through the view', () => {
   page = mount()
   page.render({ blank: false, history: 2400, phase: 'sending' })
-  page.render({ blank: false, history: 436, submissions: transcript, bubble: { kind: 'echo', rect: [860, 484, 180, 42] } })
+  page.render({ blank: false, history: 436, inbox: transcript, bubble: { kind: 'echo', rect: [860, 484, 180, 42] } })
   assert.ok(ghost())
   assert.equal($('[data-chat-flow]').style.transform, '')
 })

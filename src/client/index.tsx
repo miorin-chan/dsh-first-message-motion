@@ -8,7 +8,7 @@
  */
 import { useLayoutEffect, useRef } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -58,31 +58,40 @@ type ProbeProps = PropsRuntime<typeof PROBE_SLOT> & { readonly deck: FlightDeck 
 
 function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
   const anchor = useRef<HTMLSpanElement>(null)
-  const capture = useRef<{ readonly flight: Flight | undefined, readonly before: readonly unknown[] } | undefined>(undefined)
+  const capture = useRef<{
+    readonly flight: Flight
+    readonly before: ReadonlySet<PendingSubmission['requestId']>
+  } | undefined>(undefined)
   const sending = useInput(input => input.phase === 'sending')
-  // Accepted messages only; slash commands and failed sends never enter this list.
-  const submissions = useSession(session => session.pendingSubmissions)
+  const inbox = useSession(session => session.inbox)
 
   useLayoutEffect(() => () => {
-    capture.current?.flight?.cancel()
+    capture.current?.flight.cancel()
     capture.current = undefined
   }, [sessionId])
 
   useLayoutEffect(() => {
     if (!sending) return
     const card = anchor.current?.closest<HTMLElement>(CARD)
-    capture.current = { flight: card?.closest(MAIN) ? deck.begin(card) : undefined, before: submissions }
+    const flight = card?.closest(MAIN) ? deck.begin(card) : undefined
+    // An older echo can become latest again when a steering row retires.
+    capture.current = flight && {
+      flight,
+      before: new Set([...inbox.admitting, ...inbox.steering, ...inbox.queue]
+        .flatMap(item => 'requestId' in item ? [item.requestId] : [])),
+    }
   }, [deck, sending])
 
   useLayoutEffect(() => {
-    const { flight, before } = capture.current ?? {}
-    const sent = before && submissions.find(item => !before.includes(item))
-    if (sent === undefined) return
+    if (!capture.current) return
+    const { flight, before } = capture.current
+    // The Host can admit a queue-mode send directly into Chat.
+    const sent = inbox.latestLocalChat
+    if (sent && !before.has(sent.requestId)) flight.land(sessionId)
+    else if (inbox.queue.some(item => 'requestId' in item && !before.has(item.requestId))) flight.cancel()
+    else return
     capture.current = undefined
-    // A queued message waits in the dock above the composer, not in the chat.
-    if (sent.placement === 'queued') flight?.cancel()
-    else flight?.land(sessionId)
-  }, [submissions, sessionId])
+  }, [inbox, sessionId])
 
   return <span ref={anchor} hidden />
 }

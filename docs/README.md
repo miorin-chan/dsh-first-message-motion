@@ -7,7 +7,8 @@
 
 [客户端入口](../src/client/index.tsx)注册两个 slot。
 `conversation.input.overlay` 里的探针位于输入框内部。
-它在开始发送时记下输入框的外观和文字，在消息被接受后启动动画。
+它在开始发送时记下输入框的外观、文字与收件箱快照。
+当 `inbox.latestLocalChat` 出现新的本地请求标识时启动动画；仅进入 `inbox.queue` 的消息不播放。
 对话中的后续消息从文字区 `data-input-scroll` 起飞，底部裁切起点停在文字区下缘，不遮挡下方工具栏；
 终点是最新一条带气泡的消息，覆盖 `data-submission-echo`、`data-pending-steering` 及落盘后的 `user`/`steering` 行，
 并要求行内存在 `data-message-bubble`，避免误伤排队栏里的 `data-submission-echo` 条目。
