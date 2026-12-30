@@ -41,7 +41,8 @@ const STYLES = `
 .dsh-fmm-chrome * { pointer-events: none !important; }
 `
 
-export const inject = ['slots']
+export const inject = ['slots'] satisfies (keyof Context)[]
+type PluginContext = Pick<Context, (typeof inject)[number] | 'effect' | 'get' | 'provide'>
 
 function FlightLayer({ deck }: { readonly deck: FlightDeck }) {
   const layer = useRef<HTMLDivElement>(null)
@@ -106,7 +107,7 @@ function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
   return <span ref={anchor} hidden />
 }
 
-export function apply(ctx: Context): void {
+export function apply(ctx: PluginContext): void {
   const deck = createFlightDeck(() => ctx.get('mobileComposerCollapse')?.version === 1)
   ctx.effect(() => () => { deck.dispose() }, `${ID}: flight`)
   ctx.effect(() => ctx.provide(SERVICE, createService(deck)), `${ID}: service`)
