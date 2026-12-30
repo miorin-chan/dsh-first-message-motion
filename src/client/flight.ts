@@ -9,7 +9,7 @@
  * DSH scrolls the message list in one step when a message or a reply arrives. During the flight the list is
  * drawn where it was and slides to its real place on the same clock, so the message and its history move as one.
  *
- * DSH-internal shape (0.4.0-rc.1): the `data-*` markers in `MARK` have no declared contract. When one
+ * DSH-internal shape: the `data-*` markers in `MARK` have no declared contract. When one
  * is missing the flight does not start or ends early, and the page looks as DSH ships it.
  */
 import { prefersReducedMotion } from '@miorin/dsh-client-micro-ui/media'
@@ -23,8 +23,6 @@ const SENT = `:is(${PENDING}, [data-chat-flow-kind="user"], [data-chat-flow-kind
 const MARK = {
   editor: '[data-composer-input]',
   draft: '[data-input-scroll]',
-  card: '[data-composer-card]',
-  placeholder: '[data-composer-placeholder]',
   conversation: '[data-conversation-variant="main"]',
   docked: '[data-conversation-variant="main"][data-content-phase="active"]',
   scroller: '[data-conversation-scroll]',
@@ -58,6 +56,8 @@ const WATCH_MS = 5000
 const READER_SCROLL = ['wheel', 'touchmove'] as const
 
 export interface Flight {
+  /** Keep the captured home text in place if the shell opens before acceptance. */
+  hold(sessionId: string): void
   /** The message was accepted by this Session: show the stand-in and fly to its newest bubble. */
   land(sessionId: string): void
   /** Drop the flight; a visible stand-in disappears at once. */
@@ -102,13 +102,8 @@ interface Placed {
 }
 
 interface Source extends Placed {
-  /** Sent from the composer under a conversation, which stays in place. */
-  readonly docked: boolean
-  /**
-   * Sent from the DSH home screen: only the text rises to the message.
-   * Other home pages keep carrying their whole card.
-   */
-  readonly split: boolean
+  /** Only external home pages carry their whole card to the message. */
+  readonly origin: 'home' | 'docked' | 'external'
   /** Home-only pieces (headline, fish, workspace row) that fade out as the text leaves. */
   readonly chrome: readonly ChromeSnapshot[]
 }
@@ -122,29 +117,6 @@ interface ChromeSnapshot {
   readonly box: Box
   readonly node: HTMLElement
   readonly source: HTMLElement
-}
-
-interface ChromeRun {
-  readonly wrapper: HTMLElement
-  readonly original: HTMLElement
-  readonly previous: string
-  readonly hidden: boolean
-}
-
-interface Down {
-  readonly card: HTMLElement
-  readonly scroll: HTMLElement | null
-  readonly placeholder: HTMLElement | null
-  readonly to: Box
-  readonly scrollFrom: number
-  readonly scrollTo: number
-  readonly widthChanges: boolean
-  readonly previous: {
-    readonly transform: string
-    readonly width: string
-    readonly scrollHeight: string
-    readonly placeholderOpacity: string
-  }
 }
 
 /** A message row that was on screen before the send, and where it is laid out. */
@@ -290,6 +262,11 @@ function canLandDocked(sessionId: string, bottom: number): boolean {
   return box.top < Math.min(view.top + view.height, bottom) && box.top + box.height > view.top
 }
 
+interface RunningFlight {
+  accept(): void
+  stop(): void
+}
+
 /**
  * Run one visible flight.
  * @param host - layer owned by this plugin.
@@ -297,26 +274,25 @@ function canLandDocked(sessionId: string, bottom: number): boolean {
  * @param source - capture taken when the message was sent.
  * @param sessionId - Session whose newest bubble receives the box.
  * @param before - where the conversation stood before the message was added.
- * @param slideFrame - move the real home card down when the destination is a full composer.
+ * @param pending - the shell opened before the local request was accepted.
  * @param ended - called once, when the stand-in is gone.
- * @returns ends the flight at once.
+ * @returns controls for the pending or accepted flight.
  */
 function launch(
   host: HTMLElement, card: HTMLElement, source: Source, sessionId: string, before: Anchor | undefined,
-  slideFrame: boolean, ended: () => void,
-): () => void {
+  pending: boolean, ended: () => void,
+): RunningFlight {
   const root = conversationOf(sessionId)
   // Rules rather than inline styles: they also cover the element that replaces the echo. Opacity keeps the
   // real message readable by assistive technology while the stand-in covers it.
   const hide = document.createElement('style')
   hide.textContent = `${root} ${MARK.message} ${MARK.bubble} { opacity: 0 !important; }
 ${root} ${MARK.message} { opacity: 0; }`
-  // The flight draws the docked frame itself until the downward move starts.
-  let seatHide: HTMLStyleElement | undefined
-  if (slideFrame) {
-    seatHide = document.createElement('style')
-    seatHide.className = 'dsh-fmm-seat-hide'
-    seatHide.textContent = `${root} ${MARK.seat}:has(${MARK.card}) { visibility: hidden !important; }`
+  // Only the real card can still contain the original draft. Keep the phone preview and status strip visible.
+  const draftHide = pending ? document.createElement('style') : undefined
+  if (draftHide) {
+    draftHide.textContent = `${root} [data-composer-card] { visibility: hidden !important; }`
+    host.append(draftHide)
   }
   const ghost = document.createElement('div')
   ghost.className = 'dsh-fmm-box'
@@ -326,13 +302,12 @@ ${root} ${MARK.message} { opacity: 0; }`
   words.className = 'dsh-fmm-words'
   words.append(source.text.node)
   ghost.append(surface, words)
-  host.append(hide, ...(seatHide === undefined ? [] : [seatHide]), ghost)
+  host.append(hide, ghost)
   const messageRule = hide.sheet?.cssRules[1] as CSSStyleRule | undefined
 
   const origin = boxOf(host)
   // The phone seat keeps its status strip. Fade only pieces removed with the home.
-  const chrome = slideFrame ? source.chrome : source.chrome.filter(item => !item.source.isConnected)
-  const chromeRuns: ChromeRun[] = chrome.map(item => {
+  const chromeRuns = source.chrome.filter(item => !item.source.isConnected).map(item => {
     const wrapper = document.createElement('div')
     wrapper.className = 'dsh-fmm-chrome'
     wrapper.style.left = `${item.box.left - origin.left}px`
@@ -341,10 +316,7 @@ ${root} ${MARK.message} { opacity: 0; }`
     wrapper.style.height = `${item.box.height}px`
     wrapper.append(item.node)
     host.insertBefore(wrapper, ghost)
-    const hidden = item.source.isConnected
-    const previous = item.source.style.visibility
-    if (hidden) item.source.style.visibility = 'hidden'
-    return { wrapper, original: item.source, previous, hidden }
+    return wrapper
   })
 
   let frame = 0
@@ -365,19 +337,8 @@ ${root} ${MARK.message} { opacity: 0; }`
   let readerScrolls = false
   let crossFade = false
   let opened = false
-  let seatShown = source.docked || source.split
-  let down: Down | undefined
+  let seatShown = source.origin !== 'external'
   let done = false
-
-  const restoreDown = (): void => {
-    if (down === undefined) return
-    const { card: composer, scroll, placeholder, previous } = down
-    composer.style.transform = previous.transform
-    composer.style.width = previous.width
-    if (scroll !== null) scroll.style.height = previous.scrollHeight
-    if (placeholder !== null) placeholder.style.opacity = previous.placeholderOpacity
-    down = undefined
-  }
 
   const restoreList = (): void => {
     if (list === undefined) return
@@ -397,65 +358,12 @@ ${root} ${MARK.message} { opacity: 0; }`
     document.removeEventListener('visibilitychange', stop)
     for (const type of READER_SCROLL) document.removeEventListener(type, onReaderScroll, true)
     hide.remove()
-    seatHide?.remove()
-    seatHide = undefined
+    draftHide?.remove()
     ghost.remove()
-    for (const run of chromeRuns) {
-      run.wrapper.remove()
-      if (run.hidden && run.original.isConnected) run.original.style.visibility = run.previous
-    }
-    restoreDown()
+    for (const wrapper of chromeRuns) wrapper.remove()
     restoreList()
     host.style.clipPath = ''
     ended()
-  }
-
-  const paintDown = (progress: number): void => {
-    if (down === undefined) return
-    const { card: composer, scroll, placeholder, to, scrollFrom, scrollTo, widthChanges } = down
-    if (widthChanges) composer.style.width = `${mix(source.box.width, to.width, progress)}px`
-    if (scroll !== null) scroll.style.height = `${mix(scrollFrom, scrollTo, progress)}px`
-    if (placeholder !== null) placeholder.style.opacity = String(ramp(0.25, 0.7, progress))
-    // The docked card grows upward from its sticky bottom edge as its text area changes height,
-    // so measure the layout box without our offset before choosing the frame's position.
-    composer.style.transform = 'none'
-    const layout = boxOf(composer)
-    const left = mix(source.box.left, to.left, progress)
-    const top = mix(source.box.top, to.top, progress)
-    composer.style.transform = `translate(${left - layout.left}px, ${top - layout.top}px)`
-  }
-
-  const startDown = (conversation: Element): void => {
-    if (!slideFrame || down !== undefined) return
-    const seat = conversation.querySelector(MARK.seat)
-    const composer = seat?.querySelector<HTMLElement>(MARK.card) ?? null
-    if (composer === null) return
-    const to = boxOf(composer)
-    if (to.width === 0 || to.height === 0) return
-    const scroll = composer.querySelector<HTMLElement>(MARK.draft)
-    const placeholder = composer.querySelector<HTMLElement>(MARK.placeholder)
-    const scrollTo = scroll === null ? 0 : boxOf(scroll).height
-    // The non-scroll parts of the card keep their height between the home and docked layouts, so the
-    // captured card box determines how tall the input area starts before it settles.
-    const scrollFrom = scroll === null ? 0 : Math.max(scrollTo, source.box.height - (to.height - scrollTo))
-    down = {
-      card: composer,
-      scroll,
-      placeholder,
-      to,
-      scrollFrom,
-      scrollTo,
-      widthChanges: Math.abs(source.box.width - to.width) > 0.5,
-      previous: {
-        transform: composer.style.transform,
-        width: composer.style.width,
-        scrollHeight: scroll?.style.height ?? '',
-        placeholderOpacity: placeholder?.style.opacity ?? '',
-      },
-    }
-    seatHide?.remove()
-    seatHide = undefined
-    paintDown(0)
   }
 
   const holdList = (conversation: Element | null): void => {
@@ -520,19 +428,12 @@ ${root} ${MARK.message} { opacity: 0; }`
   const dress = (progress: number, scroller: Element | null, seat: Element | null): void => {
     const to = target ?? source
     ghost.style.borderRadius = `${mix(source.surface.radius, to.surface.radius, progress)}px`
-    if (source.split) {
-      if (target !== undefined || !slideFrame) {
-        // Only the text travels to the message; the bubble surface appears as it arrives.
-        surface.style.backgroundColor = to.surface.background
-        surface.style.opacity = String(ramp(0.45, 0.95, progress))
-        ghost.style.setProperty('--dsh-fmm-shadow', to.surface.shadow)
-        ghost.style.setProperty('--dsh-fmm-shadow-opacity', String(ramp(0.45, 0.95, progress)))
-      } else {
-        surface.style.backgroundColor = source.surface.background
-        surface.style.opacity = '1'
-        ghost.style.setProperty('--dsh-fmm-shadow', source.surface.shadow)
-        ghost.style.setProperty('--dsh-fmm-shadow-opacity', '1')
-      }
+    if (source.origin === 'home') {
+      // Only the text travels to the message; the bubble surface appears as it arrives.
+      surface.style.backgroundColor = to.surface.background
+      surface.style.opacity = String(ramp(0.45, 0.95, progress))
+      ghost.style.setProperty('--dsh-fmm-shadow', to.surface.shadow)
+      ghost.style.setProperty('--dsh-fmm-shadow-opacity', String(ramp(0.45, 0.95, progress)))
     } else {
       surface.style.backgroundColor =
         `color-mix(in srgb, ${to.surface.background} ${progress * 100}%, ${source.surface.background})`
@@ -541,12 +442,11 @@ ${root} ${MARK.message} { opacity: 0; }`
       // While it waits above the card itself, the card already casts the shadow.
       ghost.style.setProperty('--dsh-fmm-shadow-opacity', target === undefined && card.isConnected ? '0' : String(1 - progress))
     }
-    for (const run of chromeRuns) run.wrapper.style.opacity = String(1 - ramp(0, 0.35, progress))
+    for (const wrapper of chromeRuns) wrapper.style.opacity = String(1 - ramp(0, 0.35, progress))
     // The chat opens where the home was, so its rows come in as the home pieces go out.
-    if (!source.docked && list !== undefined && target !== undefined) {
+    if (list !== undefined && (source.origin === 'home' || (source.origin === 'external' && target !== undefined))) {
       list.element.style.opacity = String(ramp(0.3, 0.75, progress))
     }
-    paintDown(progress)
     const left = mix(source.text.left, to.text.left, progress)
     const middle = mix(source.text.middle, to.text.middle, progress)
     placeText(source.text, left, middle)
@@ -563,7 +463,7 @@ ${root} ${MARK.message} { opacity: 0; }`
     const view = boxOf(scroller)
     const viewEnd = view.top + view.height
     // On the docked card the toolbar stays below the text area, so keep the bottom clip above it.
-    const end0 = source.docked
+    const end0 = source.origin === 'docked'
       ? source.box.top + source.box.height
       : Math.max(viewEnd, source.box.top + source.box.height)
     const clipTop = mix(Math.min(view.top, source.box.top), view.top, progress)
@@ -586,7 +486,7 @@ ${root} ${MARK.message} { opacity: 0; }`
     opened = conversation !== null
     if (!seatShown && seat !== null) {
       seatShown = true
-      seat.animate([{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }], {
+      seat.animate([{ opacity: 0 }, { opacity: 1 }], {
         duration: SEAT_MS, delay: 60, easing: 'cubic-bezier(0.2, 0, 0, 1)', fill: 'backwards',
       })
     }
@@ -596,7 +496,7 @@ ${root} ${MARK.message} { opacity: 0; }`
       target = { ...target, gap: mapBox(target.gap, target.gap, value => value * left / rest) }
       lag *= left / rest
       rest = left
-    } else if (bubble !== null) {
+    } else if (!pending && bubble !== null) {
       const box = boxOf(bubble)
       const gap = mapBox(source.box, box, (from, to) => from - to)
       target = { box, gap, surface: surfaceOf(bubble), text: textLayer(bubble, box) }
@@ -607,7 +507,6 @@ ${root} ${MARK.message} { opacity: 0; }`
       held += step
       if (held > HOLD_MS) { stop(); return }
     }
-    if (target !== undefined && conversation !== null) startDown(conversation)
     place(conversation)
     shown = Math.max(shown, progressOf(clock))
     dress(shown, scroller, seat)
@@ -616,12 +515,18 @@ ${root} ${MARK.message} { opacity: 0; }`
 
   document.addEventListener('visibilitychange', stop)
   for (const type of READER_SCROLL) document.addEventListener(type, onReaderScroll, { capture: true, passive: true })
-  // Runs inside the commit that swaps the home for the chat, so no frame shows the bubble first.
+  // Run synchronously before the first paint of the chat layout.
   tick()
-  return stop
+  return {
+    accept() {
+      pending = false
+      draftHide?.remove()
+    },
+    stop,
+  }
 }
 
-export function createFlightDeck(hasCollapsedComposer: () => boolean): FlightDeck {
+export function createFlightDeck(): FlightDeck {
   let layer: HTMLElement | undefined
   let stopCurrent: (() => void) | undefined
   let watch: RowWatch | undefined
@@ -638,43 +543,47 @@ export function createFlightDeck(hasCollapsedComposer: () => boolean): FlightDec
     begin(card, field = card.querySelector<HTMLElement>(MARK.editor)) {
       if (layer === undefined || field === null || textOf(field).trim() === '' || prefersReducedMotion()) return undefined
       const chat = card.closest(MARK.docked)
-      const docked = chat !== null
-      const split = !docked && card.closest(MARK.conversation) !== null
+      const origin = chat !== null ? 'docked' : card.closest(MARK.conversation) ? 'home' : 'external'
       // The docked card keeps its controls and shadow, so only its text area lifts off.
-      const box = boxOf(docked ? field.closest(MARK.draft) ?? card : card)
+      const box = boxOf(origin === 'docked' ? field.closest(MARK.draft) ?? card : card)
       if (box.width === 0) return undefined
       const surface = surfaceOf(card)
       const source: Source = {
-        docked,
+        origin,
         box,
-        surface: docked ? { ...surface, shadow: 'none' } : surface,
+        surface: origin === 'docked' ? { ...surface, shadow: 'none' } : surface,
         text: textLayer(field, box),
-        split,
-        chrome: split ? captureChrome(card) : [],
+        chrome: origin === 'home' ? captureChrome(card) : [],
       }
       watch?.end()
       const ownWatch = watch = chat === null ? undefined : watchLastRow(chat)
-      let used = false
-      let stop: (() => void) | undefined
+      let running: RunningFlight | undefined
+      const start = (sessionId: string, pending: boolean): void => {
+        const before = ownWatch?.end()
+        if (layer === undefined || document.hidden) return
+        stopCurrent?.()
+        if (source.origin === 'docked' && !canLandDocked(sessionId, source.box.top + source.box.height)) return
+        const own = launch(layer, card, source, sessionId, before, pending, () => {
+          if (stopCurrent === own.stop) stopCurrent = undefined
+        })
+        running = own
+        stopCurrent = own.stop
+      }
+      let closed = false
       return {
+        hold(sessionId) {
+          if (!closed && !running && source.origin === 'home') start(sessionId, true)
+        },
         land(sessionId) {
-          const before = ownWatch?.end()
-          if (used || layer === undefined || document.hidden) return
-          used = true
-          stopCurrent?.()
-          if (source.docked && !canLandDocked(sessionId, source.box.top + source.box.height)) return
-          // The phone preview owns the frame from acceptance, even before its dock slot mounts.
-          const slideFrame = source.split && !hasCollapsedComposer()
-          const own = launch(layer, card, source, sessionId, before, slideFrame, () => {
-            if (stopCurrent === own) stopCurrent = undefined
-          })
-          stop = own
-          stopCurrent = own
+          if (closed) return
+          closed = true
+          if (running) running.accept()
+          else start(sessionId, false)
         },
         cancel() {
-          used = true
+          closed = true
           ownWatch?.end()
-          stop?.()
+          running?.stop()
         },
       }
     },

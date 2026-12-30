@@ -110,7 +110,7 @@ function mount({ variant = 'main', text = 'Hello there', reduced = false, visibl
               createElement('div', { 'data-composer-input': '', 'data-rect': '316,414,668,24' }, blank || phase === 'sending' ? text : ''),
               createElement('div', { 'data-composer-placeholder': '', 'data-rect': '316,414,668,24' }, 'Placeholder')),
             createElement(Probe, {
-              sessionId: SESSION, useSession: select => select(session), useInput: select => select({ phase }),
+              sessionId: SESSION, useSession: select => select(session), useInput: select => select({ phase, draft: blank || phase === 'sending' ? text : '' }),
             })),
           visibleDock && createElement('div', { 'data-composer-dock': '', 'data-rect': '300,720,700,26' })))))
   }
@@ -186,42 +186,73 @@ test('the box leaves the card in the accepting commit and covers the message unt
   assert.equal($('.dsh-fmm-layer').childElementCount, 0)
 })
 
-test('the home composer frame slides into the docked composer while its home pieces fade', () => {
-  send()
+test('the home stays at the text origin across an early switch to the chat', async () => {
+  page = mount()
+  page.render({ phase: 'sending' })
+  page.render({ blank: false, phase: 'sending' })
+  await Promise.resolve()
   const card = $('[data-composer-card]')
-  const scroll = $('[data-input-scroll]')
-  const placeholder = $('[data-composer-placeholder]')
   const chrome = [...document.querySelectorAll('.dsh-fmm-chrome')]
   assert.equal(chrome.length, 2, 'headline and workspace row fade out')
   assert.equal(chrome[0].style.left, '300px')
   assert.equal(chrome[0].style.top, '330px')
   assert.equal(chrome[1].style.top, '376px')
-  assert.equal(card.style.transform, 'translate(0px, -220px)', 'the frame starts where it was sent from')
-  assert.equal(scroll.style.height, '56px', 'the text area keeps its home height at the start')
-  assert.equal(placeholder.style.opacity, '0', 'the home text is not doubled by the new placeholder')
-  assert.ok(!$('.dsh-fmm-seat-hide'), 'the real docked frame is visible from the first frame')
-  assert.equal($('.dsh-fmm-surface').style.opacity, '0', 'only the text rises during the flight')
-  assert.equal(chrome[0].style.opacity, '1')
+  assert.equal(getComputedStyle(card).visibility, 'hidden', 'the pending draft never appears at the bottom')
+  assert.equal(ghost().style.transform, 'translate(300px, 400px)')
+  page.render({ blank: false, phase: 'sending', bubble: { kind: 'echo' } })
   frame()
   frame()
-  assert.notEqual(card.style.transform, 'translate(0px, -220px)')
-  assert.notEqual(scroll.style.height, '56px')
-  assert.ok(Number(chrome[0].style.opacity) < 1, 'the home pieces fade during the move')
+  assert.equal(ghost().style.transform, 'translate(300px, 400px)', 'wait for this local request')
+  assert.equal(bubbleOpacity(), '0')
+  page.render({ blank: false, inbox: transcript, bubble: { kind: 'echo' } })
+  assert.equal(getComputedStyle(card).visibility, 'visible')
+  assert.equal(ghost().style.transform, 'translate(300px, 400px)')
+  frame()
+  frame()
+  assert.notEqual(ghost().style.transform, 'translate(300px, 400px)')
+  assert.ok(Number(chrome[0].style.opacity) < 1)
+  assert.equal(card.style.transform, '')
   for (let step = 0; step < 60 && ghost(); step++) frame()
-  assert.ok(!ghost())
-  assert.equal(card.style.transform, '', 'the real docked frame stays in place after landing')
-  assert.equal(scroll.style.height, '')
-  assert.equal(placeholder.style.opacity, '')
-  assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
+  assert.equal($('.dsh-fmm-layer').childElementCount, 0)
   assert.equal(bubbleOpacity(), '')
 })
 
-test('a phone preview owns the seat from acceptance while the home text and chrome still animate', () => {
+test('rejection and cancellation release an early home handoff and ignore late echoes', async () => {
+  for (const end of ['rejected', 'background', 'queued', 'unload']) {
+    page = mount()
+    page.render({ phase: 'sending' })
+    page.render({ phase: 'sending', blank: false })
+    await Promise.resolve()
+    assert.ok(ghost(), end)
+    if (end === 'rejected') page.render({ phase: 'plain' })
+    if (end === 'queued') page.render({ blank: false, inbox: { ...emptyInbox, queue: [{ requestId: 'q' }] } })
+    if (end === 'background') {
+      hidden = true
+      document.dispatchEvent(new window.Event('visibilitychange'))
+      hidden = false
+    }
+    if (end === 'unload') page.unload()
+    assert.equal($('.dsh-fmm-layer').childElementCount, 0, end)
+    assert.equal($('.dsh-fmm-layer').style.clipPath, '', end)
+    assert.equal($('[data-chat-flow]').style.opacity, '', end)
+    assert.equal($('[data-chat-flow]').style.transform, '', end)
+    assert.equal(getComputedStyle($('[data-composer-card]')).visibility, 'visible', end)
+    if (end === 'rejected') assert.equal($('[data-composer-input]').textContent, 'Hello there')
+    page.render({ blank: false, inbox: transcript, bubble: { kind: 'echo' } })
+    assert.ok(!ghost(), end)
+    assert.equal(bubbleOpacity(), '', end)
+    assert.equal(frames.length, 0, end)
+    page.unmount()
+    page.unload()
+    page = undefined
+  }
+})
+
+test('an accepted home send leaves the bottom composer and its status strip in place', () => {
   page = mount({ visibleDock: true })
   page.render({ phase: 'sending' })
-  page.services.set('mobileComposerCollapse', { version: 1 })
   page.render({ blank: false, inbox: transcript })
-  assert.ok(!$('.dsh-fmm-seat-hide'), 'the preview stays visible even before the echo arrives')
+  assert.equal(getComputedStyle($('[data-composer-card]')).visibility, 'visible')
   assert.equal($('[data-composer-seat] [data-composer-dock]').style.visibility, '', 'the retained status strip stays visible')
   assert.ok(!$('.dsh-fmm-chrome [data-composer-dock]'))
   assert.equal(ghost().style.transform, 'translate(300px, 400px)')
@@ -247,14 +278,6 @@ test('a phone preview owns the seat from acceptance while the home text and chro
   assert.equal($('[data-chat-flow]').style.opacity, '')
 })
 
-test('an unrecognized collapse service keeps the usual home frame slide', () => {
-  page = mount()
-  page.services.set('mobileComposerCollapse', { version: 2 })
-  page.render({ phase: 'sending' })
-  page.render({ blank: false, inbox: transcript, bubble: { kind: 'echo' } })
-  assert.equal($('[data-composer-card]').style.transform, 'translate(0px, -220px)')
-})
-
 test('a home piece keeps the look it takes from the page without copying every computed style', () => {
   const theme = document.head.appendChild(document.createElement('style'))
   theme.textContent = `[data-content-phase="hero"] [data-hero-title] {
@@ -271,39 +294,20 @@ test('a home piece keeps the look it takes from the page without copying every c
   }
 })
 
-test('hiding the page mid-move restores the docked composer at once', () => {
-  send()
-  const card = $('[data-composer-card]')
-  const scroll = $('[data-input-scroll]')
-  const placeholder = $('[data-composer-placeholder]')
-  frame()
-  frame()
-  assert.notEqual(card.style.transform, '')
-  hidden = true
-  document.dispatchEvent(new window.Event('visibilitychange'))
-  assert.ok(!ghost())
-  assert.equal(card.style.transform, '')
-  assert.equal(scroll.style.height, '')
-  assert.equal(placeholder.style.opacity, '')
-  assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
-  assert.ok(!$('.dsh-fmm-seat-hide'))
-})
-
 test('the box waits for a message that renders later, and gives up when none comes', () => {
   page = mount()
   page.render({ phase: 'sending' })
   page.render({ blank: false, inbox: transcript })
   for (let step = 0; step < 10; step++) frame()
   assert.equal(ghost().style.transform, 'translate(300px, 400px)')
-  assert.ok($('.dsh-fmm-seat-hide'), 'the docked frame waits out of sight until the move can start')
+  assert.equal(getComputedStyle($('[data-composer-card]')).visibility, 'visible')
   assert.equal($('[data-composer-card]').style.transform, '')
-  assert.equal($('.dsh-fmm-surface').style.opacity, '1', 'the waiting frame still looks like the home card')
+  assert.equal($('.dsh-fmm-surface').style.opacity, '0', 'only the text waits at the home position')
   assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 2)
   page.render({ blank: false, bubble: { kind: 'node' } })
   frame()
   frame()
   assert.notEqual(ghost().style.transform, 'translate(300px, 400px)')
-  assert.ok(!$('.dsh-fmm-seat-hide'))
 
   page.unmount()
   page.unload()
@@ -313,7 +317,6 @@ test('the box waits for a message that renders later, and gives up when none com
   for (let step = 0; step < 120; step++) frame()
   assert.ok(!ghost())
   assert.equal(frames.length, 0)
-  assert.ok(!$('.dsh-fmm-seat-hide'))
   assert.equal(document.querySelectorAll('.dsh-fmm-chrome').length, 0)
   assert.equal($('[data-composer-card]').style.transform, '', 'the composer returns to its docked place')
 })
@@ -346,7 +349,7 @@ test('sends that open no message, and other surfaces, stay untouched', () => {
   page.render({ phase: 'plain' })
   assert.ok(!ghost())
   // Selecting another conversation also ends the home state, without anything being sent.
-  page.render({ blank: false, bubble: { kind: 'node' } })
+  page.render({ blank: false, inbox: transcript, bubble: { kind: 'echo' } })
   assert.ok(!ghost())
   page.unmount()
   page.unload()
@@ -585,7 +588,8 @@ test('the history leaves from where it was painted, not from where a cleared dra
   frame()
   page.render({ blank: false, history: 272, phase: 'sending' })
   resize()
-  page.render({ blank: false, history: 478, phase: 'sending' })
+  // The editor may publish its cleared draft before the inbox subscription updates.
+  page.render({ blank: false, history: 478 })
   page.render({ blank: false, history: 354, inbox: transcript, bubble: { kind: 'echo', rect: [860, 402, 180, 42] } })
   assert.equal(rectOf($('[data-chat-flow-kind="turn-tail"]')).top, 272)
 })

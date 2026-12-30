@@ -23,12 +23,6 @@ const LAYER_SLOT = 'shell.overlay'
 const CARD = '[data-composer-card]'
 const MAIN = '[data-conversation-variant="main"]'
 
-declare module '@deepseek-ai/cordis' {
-  interface Context {
-    mobileComposerCollapse: { readonly version: number }
-  }
-}
-
 const STYLES = `
 .dsh-fmm-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none !important; }
 .dsh-fmm-box { position: absolute; left: 0; top: 0; contain: layout style; will-change: transform, width, height; }
@@ -62,7 +56,9 @@ function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
     readonly flight: Flight
     readonly before: ReadonlySet<PendingSubmission['requestId']>
   } | undefined>(undefined)
-  const sending = useInput(input => input.phase === 'sending')
+  // A rejected send retains the draft. A cleared editor may precede the inbox notification.
+  const inputState = useInput(input => input.phase === 'sending' ? 'sending' : input.draft === '' ? 'cleared' : 'retained')
+  const sending = inputState === 'sending'
   const inbox = useSession(session => session.inbox)
 
   useLayoutEffect(() => () => {
@@ -80,7 +76,15 @@ function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
       before: new Set([...inbox.admitting, ...inbox.steering, ...inbox.queue]
         .flatMap(item => 'requestId' in item ? [item.requestId] : [])),
     }
-  }, [deck, sending])
+    // The shell can dock the still-populated editor before the local echo arrives.
+    const home = card?.closest(`${MAIN}[data-content-phase="hero"]`)
+    if (!flight || !home) return
+    const observer = new window.MutationObserver(() => {
+      if (home.getAttribute('data-content-phase') === 'active') flight.hold(sessionId)
+    })
+    observer.observe(home, { attributes: true, attributeFilter: ['data-content-phase'] })
+    return () => observer.disconnect()
+  }, [deck, sending, sessionId])
 
   useLayoutEffect(() => {
     if (!capture.current) return
@@ -88,16 +92,16 @@ function SendProbe({ deck, sessionId, useSession, useInput }: ProbeProps) {
     // The Host can admit a queue-mode send directly into Chat.
     const sent = inbox.latestLocalChat
     if (sent && !before.has(sent.requestId)) flight.land(sessionId)
-    else if (inbox.queue.some(item => 'requestId' in item && !before.has(item.requestId))) flight.cancel()
+    else if (inputState === 'retained' || inbox.queue.some(item => 'requestId' in item && !before.has(item.requestId))) flight.cancel()
     else return
     capture.current = undefined
-  }, [inbox, sessionId])
+  }, [inbox, inputState, sessionId])
 
   return <span ref={anchor} hidden />
 }
 
 export function apply(ctx: Context): void {
-  const deck = createFlightDeck(() => ctx.get('mobileComposerCollapse')?.version === 1)
+  const deck = createFlightDeck()
   ctx.effect(() => () => { deck.dispose() }, `${ID}: flight`)
   ctx.effect(() => ctx.provide(SERVICE, createService(deck)), `${ID}: service`)
   ctx.effect(() => ctx.slots.inject(LAYER_SLOT, () => ctx.slots.register({

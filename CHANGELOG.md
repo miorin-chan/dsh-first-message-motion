@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Keep the first message at its starting point until the chat is ready, even when the home closes early.
+- Show the composer directly at the bottom while the message travels to its bubble.
+
 ## 0.1.4 — 2026-12-30
 
 - Animate only newly submitted local messages, even when an older inbox item becomes visible again.

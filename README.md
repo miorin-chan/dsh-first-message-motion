@@ -2,11 +2,10 @@
 
 [简体中文](README.zh.md)
 
-When you send a message, what you typed travels to the message’s place in the chat and turns into its bubble,
-instead of vanishing from one spot and appearing in another.
-The first message of a new conversation also slides its input frame down into the docked input box
-as the home heading, fish, and workspace row fade out.
-On phones with [Collapse composer](https://github.com/miorin-chan/dsh-mobile-composer-collapse) enabled,
+When you send a message, what you typed travels to its place in the chat and turns into a bubble.
+On the first send, the text rises from where you typed it as the home heading, fish, and workspace row fade out.
+The input box appears directly at the bottom of the chat.
+On phones with [Collapse composer](https://github.com/miorin-chan/dsh-mobile-utilities) enabled,
 the single-line preview appears at the bottom immediately while the text travels to its bubble.
 Later messages lift out of the docked input box on their own, and the messages above slide up with them.
 

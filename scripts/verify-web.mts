@@ -24,6 +24,7 @@ interface Frame {
   readonly phase: string | undefined
   readonly scrollTop: number | null
   readonly card: Rect | null
+  readonly cardVisible: boolean
   readonly chrome: readonly number[]
   readonly pieces: readonly Piece[]
   readonly draft: Rect | null
@@ -123,6 +124,7 @@ const RECORD = `(() => {
       phase: document.querySelector('[data-conversation-variant="main"]')?.dataset.contentPhase,
       scrollTop: document.querySelector('[data-conversation-scroll]')?.scrollTop ?? null,
       card: rect(document.querySelector('[data-composer-card]')),
+      cardVisible: document.querySelector('[data-composer-card]')?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ?? false,
       chrome: [...document.querySelectorAll('.dsh-fmm-chrome')].map(opacity),
       pieces: pieces(),
       draft: rect(document.querySelector('[data-input-scroll]')),
@@ -218,13 +220,13 @@ function assertFlight(frames: Frame[], motion: ListMotion = 'still') {
   const cards = flight.map(frame => frame.card)
   assert.ok(cards.every(card => card !== null), 'the docked composer frame is present during the flight')
   if (before === 0) {
-    assert.ok(cards.every(card => card![1] >= homeCard[1] - 1 && card![1] <= dockedCard[1] + 1),
-      'the composer frame stays between the home and docked positions')
-    for (let index = 1; index < cards.length; index++) {
-      assert.ok(cards[index]![1] >= cards[index - 1]![1] - 1, 'the composer frame only travels down')
-    }
-    assert.ok(cards.at(-1)![1] - cards[0]![1] > 2, 'the composer frame visibly travels down')
-    assert.ok(near(cards.at(-1)!, dockedCard, 2), 'the composer frame meets the docked composer')
+    assert.ok(flight.every(frame => !frame.cardVisible || near(frame.card!, dockedCard, 1)),
+      'the home composer never slides into the dock')
+    assert.ok(flight.every(frame => !frame.cardVisible || frame.draftText === null),
+      'the old draft never flashes in the dock')
+    const docked = flight.findIndex(frame => frame.cardVisible)
+    assert.ok(docked >= 0 && flight.slice(docked).every(frame => frame.cardVisible),
+      'the dock stays visible once the pending draft clears')
     assert.ok(flight[0].chrome.length >= 1, 'the home heading and workspace pieces stay visible at the start')
     const home = frames[first - 1].pieces
     const copies = flight[0].pieces
