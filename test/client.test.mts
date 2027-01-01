@@ -515,6 +515,61 @@ test('the chat rows come in only as the home pieces go out', () => {
   assert.equal(list.style.opacity, '')
 })
 
+test('a fitted user bubble measures its opaque inner lines block clipped to the outer bubble box', () => {
+  const rules = document.head.appendChild(document.createElement('style'))
+  rules.textContent = [
+    '[data-message-bubble] { background-color: rgba(0, 0, 0, 0); border-radius: 16px; }',
+    '.lines { background-color: rgb(238, 242, 255); padding: 10px 16px; white-space: pre-line; line-height: 22px; }',
+  ].join('\n')
+  const ctx = createTestContext()
+  plugin.apply(ctx)
+  const Layer = ctx.slots.require('shell.overlay').component
+  const Probe = ctx.slots.require('conversation.input.overlay').component
+  const fittedBubble = createElement('div', { 'data-message-bubble': '', 'data-rect': '100,90,500,42' },
+    createElement('div', { className: 'lines', 'data-rect': '220,90,500,42' }, 'Hello there'))
+  const renderFitted = (blank: boolean, phase: string, inbox = emptyInbox, showBubble = false) => createElement('main', null,
+    createElement(Layer),
+    createElement('section', {
+      'data-conversation-variant': 'main',
+      'data-conversation-session': SESSION,
+      'data-content-phase': blank ? 'hero' : 'active',
+    }, createElement('div', { 'data-conversation-scroll': '', 'data-rect': '280,76,860,674' },
+      createElement('div', { 'data-chat-flow': '' },
+        showBubble && createElement('div', { 'data-submission-echo': '' }, fittedBubble)),
+      createElement('div', { 'data-composer-seat': '' },
+        createElement('div', { 'data-composer-card': '', 'data-rect': CARD.join() },
+          createElement(Probe, {
+            sessionId: SESSION,
+            useSession: select => select({ blank, inbox }),
+            useInput: select => select({ phase }),
+          }),
+          createElement('div', { 'data-input-scroll': '', 'data-rect': '300,628,680,36' },
+            createElement('div', { 'data-composer-input': '', 'data-rect': '300,628,680,36' }, 'Hello there')))))))
+  const roots = bundle.createRootManager()
+  try {
+    const mounted = roots.mount(renderFitted(true, 'plain'))
+    mounted.rerender(renderFitted(true, 'sending'))
+    mounted.rerender(renderFitted(false, 'plain', transcript, true))
+    assert.ok(ghost())
+    const clonedText = [...document.querySelectorAll('.dsh-fmm-text')].at(-1) as HTMLElement
+    assert.equal(clonedText.style.whiteSpace, 'pre-wrap')
+    let settledBox = ghost()
+    for (let i = 0; i < 60 && ghost(); i++) {
+      settledBox = ghost()
+      frame()
+    }
+    const surface = $('.dsh-fmm-surface') as HTMLElement | null
+    assert.ok(settledBox, 'flight ran at least one frame')
+    assert.equal(settledBox.style.transform, 'translate(220px, 90px)')
+    assert.equal(settledBox.style.width, '380px')
+    assert.ok(surface === null || /rgb\(238, 242, 255\)/u.test(surface.style.backgroundColor))
+  } finally {
+    roots.unmountAll()
+    ctx.disposeSync()
+    rules.remove()
+  }
+})
+
 /** Send under a conversation whose last row stands at 560 and that DSH scrolls up by 124 to add the message. */
 function sendBelowHistory(props = {}) {
   page = mount()
@@ -616,4 +671,42 @@ test('a history that was out of sight does not rush through the view', () => {
   page.render({ blank: false, history: 436, inbox: transcript, bubble: { kind: 'echo', rect: [860, 484, 180, 42] } })
   assert.ok(ghost())
   assert.equal($('[data-chat-flow]').style.transform, '')
+})
+
+test('sends suppress composer height transitions from capture through landing and restore them afterwards', () => {
+  const prop = '--dsh-composer-transition-properties'
+  page = mount()
+  const card = () => $('[data-composer-card]')
+  // Home send holds transition suppression from capture through landing and clears afterwards.
+  page.render({ blank: true, phase: 'sending' })
+  assert.equal(card().style.getPropertyValue(prop), 'none')
+  page.render({ blank: false, inbox: transcript, bubble: { kind: 'echo', rect: BUBBLE } })
+  assert.ok(ghost())
+  assert.equal(card().style.getPropertyValue(prop), 'none')
+  while (ghost()) {
+    assert.equal(card().style.getPropertyValue(prop), 'none')
+    frame()
+  }
+  assert.equal(card().style.getPropertyValue(prop), '')
+  page.unmount()
+  page.unload()
+
+  // Docked send holds transition suppression until the flight completes.
+  page = mount()
+  page.render({ blank: false, history: 560, phase: 'sending' })
+  assert.equal(card().style.getPropertyValue(prop), 'none')
+  page.render({ blank: false, history: 436, inbox: transcript, bubble: { kind: 'echo', rect: [860, 484, 180, 42] } })
+  assert.ok(ghost())
+  assert.equal(card().style.getPropertyValue(prop), 'none')
+  while (ghost()) {
+    assert.equal(card().style.getPropertyValue(prop), 'none')
+    frame()
+  }
+  assert.equal(card().style.getPropertyValue(prop), '')
+
+  // A docked send that queues instead of flying clears the hold immediately.
+  page.render({ blank: false, history: 560, phase: 'sending' })
+  assert.equal(card().style.getPropertyValue(prop), 'none')
+  page.render({ blank: false, history: 560, inbox: { ...emptyInbox, queue: [{ requestId: 'request-2' }] } })
+  assert.equal(card().style.getPropertyValue(prop), '')
 })

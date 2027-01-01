@@ -50,6 +50,7 @@ const TEXT_STYLES = [
  */
 const PIECE_STYLES = [...TEXT_STYLES, 'maxWidth', 'backgroundColor', 'opacity', 'fill', 'stroke'] as const
 const SEAT_MS = 240
+const COMPOSER_TRANSITION = '--dsh-composer-transition-properties'
 /** How long a send may take to add its message. A failed send never does. */
 const WATCH_MS = 5000
 /** Input that moves the list under the reader's hand. */
@@ -183,6 +184,42 @@ function surfaceOf(element: Element): Surface {
   }
 }
 
+function isTransparentBackground(background: string): boolean {
+  const normalized = background.trim().toLowerCase()
+  return normalized === '' || normalized === 'transparent' || normalized === 'rgba(0, 0, 0, 0)'
+}
+
+/**
+ * UserMessageBubble with `fit` moves its visual surface, padding, and horizontal
+ * translation into its inner `.lines` child while keeping the outer element a
+ * transparent clipping box.
+ */
+function bubbleSurfaceElement(bubble: HTMLElement): HTMLElement {
+  const child = bubble.firstElementChild
+  return child instanceof HTMLElement && isTransparentBackground(getComputedStyle(bubble).backgroundColor)
+    ? child
+    : bubble
+}
+
+function bubbleSurfaceOf(bubble: HTMLElement): Surface {
+  const target = bubbleSurfaceElement(bubble)
+  const surface = surfaceOf(target)
+  if (target === bubble || surface.radius > 0) return surface
+  return { ...surface, radius: parseFloat(getComputedStyle(bubble).borderTopLeftRadius) || 0 }
+}
+
+function bubbleBoxOf(bubble: HTMLElement): Box {
+  const outer = boxOf(bubble)
+  const target = bubbleSurfaceElement(bubble)
+  if (target === bubble) return outer
+  const inner = boxOf(target)
+  const left = Math.max(outer.left, inner.left)
+  const top = Math.max(outer.top, inner.top)
+  const right = Math.min(outer.left + outer.width, inner.left + inner.width)
+  const bottom = Math.min(outer.top + outer.height, inner.top + inner.height)
+  return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }
+}
+
 /** A form field scrolls its own text and keeps it out of `innerText`. */
 const isField = (element: HTMLElement): element is HTMLTextAreaElement => element.localName === 'textarea'
 const textOf = (element: HTMLElement): string => isField(element) ? element.value : element.innerText
@@ -196,6 +233,9 @@ function textLayer(element: HTMLElement, box: Box): TextLayer {
   const node = document.createElement('div')
   node.className = 'dsh-fmm-text'
   for (const name of TEXT_STYLES) node.style[name] = style[name]
+  // Fitted bubbles set `white-space: pre-line` around explicit `.spaces` spans;
+  // flattening to `textContent` drops those spans, so preserve whitespace with `pre-wrap`.
+  if (style.whiteSpace === 'pre-line') node.style.whiteSpace = 'pre-wrap'
   node.style.width = `${width - inset('Left') - inset('Right')}px`
   node.textContent = textOf(element).replace(/\n$/u, '')
   const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2 || 24
@@ -253,11 +293,11 @@ function watchLastRow(conversation: Element): RowWatch {
 function canLandDocked(sessionId: string, bottom: number): boolean {
   const conversation = document.querySelector(conversationOf(sessionId))
   if (conversation === null || conversation.querySelector(MARK.echo) === null) return false
-  const bubble = conversation.querySelector(`${MARK.message} ${MARK.bubble}`)
+  const bubble = conversation.querySelector<HTMLElement>(`${MARK.message} ${MARK.bubble}`)
   if (bubble === null) return false
   const scroller = conversation.querySelector(MARK.scroller)
   if (scroller === null) return true
-  const box = boxOf(bubble)
+  const box = bubbleBoxOf(bubble)
   const view = boxOf(scroller)
   return box.top < Math.min(view.top + view.height, bottom) && box.top + box.height > view.top
 }
@@ -408,7 +448,7 @@ ${root} ${MARK.message} { opacity: 0; }`
   /** Draw the box and the list where this frame shows them, wherever DSH has just put the message. */
   const place = (conversation: Element | null): void => {
     holdList(conversation)
-    const bubble = conversation?.querySelector(`${MARK.message} ${MARK.bubble}`) ?? null
+    const bubble = conversation?.querySelector<HTMLElement>(`${MARK.message} ${MARK.bubble}`) ?? null
     const origin = boxOf(host)
     // A list that DSH or the reader moves step by step needs no smoothing; the box still leaves from its source.
     const absorbs = canCatchUp(clock) && !readerScrolls && list?.element.matches(MARK.nativeMotion) !== true
@@ -425,7 +465,8 @@ ${root} ${MARK.message} { opacity: 0; }`
     }
     if (target !== undefined && bubble !== null) {
       // Between the echo and the stored message there may be no bubble; keep the last target.
-      const box = layoutOf(bubble)
+      const rawBox = bubbleBoxOf(bubble)
+      const box = { ...rawBox, top: rawBox.top - shift }
       const moved = mapBox(box, target.box, (to, from) => to - from)
       const gap = mapBox(target.gap, moved, (from, by) => from - by * (absorbs ? 1 : rest))
       jump = Math.max(jump, Math.abs(moved.top))
@@ -515,9 +556,9 @@ ${root} ${MARK.message} { opacity: 0; }`
       lag *= left / rest
       rest = left
     } else if (!pending && bubble !== null) {
-      const box = boxOf(bubble)
+      const box = bubbleBoxOf(bubble)
       const gap = mapBox(source.box, box, (from, to) => from - to)
-      target = { box, gap, surface: surfaceOf(bubble), text: textLayer(bubble, box) }
+      target = { box, gap, surface: bubbleSurfaceOf(bubble), text: textLayer(bubbleSurfaceElement(bubble), box) }
       words.append(target.text.node)
       // One line reads the same at both ends; wrapped text breaks differently, so it cross-fades.
       crossFade = wraps(source.text) || wraps(target.text)
@@ -562,6 +603,34 @@ export function createFlightDeck(hasCollapsedComposer: () => boolean): FlightDec
   let layer: HTMLElement | undefined
   let stopCurrent: (() => void) | undefined
   let watch: RowWatch | undefined
+  const transitionHolds = new Map<HTMLElement, number>()
+  const activeReleases = new Set<() => void>()
+
+  const holdComposerTransition = (target: HTMLElement): (() => void) => {
+    const count = transitionHolds.get(target) ?? 0
+    transitionHolds.set(target, count + 1)
+    if (count === 0) target.style.setProperty(COMPOSER_TRANSITION, 'none')
+    let released = false
+    const release = (): void => {
+      if (released) return
+      released = true
+      activeReleases.delete(release)
+      const remaining = (transitionHolds.get(target) ?? 1) - 1
+      if (remaining <= 0) {
+        transitionHolds.delete(target)
+        void target.offsetHeight
+        target.style.removeProperty(COMPOSER_TRANSITION)
+      } else {
+        transitionHolds.set(target, remaining)
+      }
+    }
+    activeReleases.add(release)
+    return release
+  }
+
+  const releaseAllTransitions = (): void => {
+    for (const release of [...activeReleases]) release()
+  }
 
   return {
     attach(next) {
@@ -569,16 +638,21 @@ export function createFlightDeck(hasCollapsedComposer: () => boolean): FlightDec
       return () => {
         if (layer !== next) return
         stopCurrent?.()
+        releaseAllTransitions()
         layer = undefined
       }
     },
     begin(card, field = card.querySelector<HTMLElement>(MARK.editor)) {
       if (layer === undefined || field === null || textOf(field).trim() === '' || prefersReducedMotion()) return undefined
+      const releaseTransition = holdComposerTransition(card)
       const chat = card.closest(MARK.docked)
       const origin = chat !== null ? 'docked' : card.closest(MARK.conversation) ? 'home' : 'external'
       // The docked card keeps its controls and shadow, so only its text area lifts off.
       const box = boxOf(origin === 'docked' ? field.closest(MARK.draft) ?? card : card)
-      if (box.width === 0) return undefined
+      if (box.width === 0) {
+        releaseTransition()
+        return undefined
+      }
       const surface = surfaceOf(card)
       const source: Source = {
         origin,
@@ -592,12 +666,19 @@ export function createFlightDeck(hasCollapsedComposer: () => boolean): FlightDec
       let running: RunningFlight | undefined
       const start = (sessionId: string, pending: boolean): void => {
         const before = ownWatch?.end()
-        if (layer === undefined || document.hidden) return
+        if (layer === undefined || document.hidden) {
+          releaseTransition()
+          return
+        }
         stopCurrent?.()
-        if (source.origin === 'docked' && !canLandDocked(sessionId, source.box.top + source.box.height)) return
+        if (source.origin === 'docked' && !canLandDocked(sessionId, source.box.top + source.box.height)) {
+          releaseTransition()
+          return
+        }
         const rise = source.origin === 'home' && !hasCollapsedComposer()
         const own = launch(layer, card, source, sessionId, before, pending, rise, () => {
           if (stopCurrent === own.stop) stopCurrent = undefined
+          releaseTransition()
         })
         running = own
         stopCurrent = own.stop
@@ -616,13 +697,15 @@ export function createFlightDeck(hasCollapsedComposer: () => boolean): FlightDec
         cancel() {
           closed = true
           ownWatch?.end()
-          running?.stop()
+          if (running) running.stop()
+          else releaseTransition()
         },
       }
     },
     dispose() {
       watch?.end()
       stopCurrent?.()
+      releaseAllTransitions()
     },
   }
 }

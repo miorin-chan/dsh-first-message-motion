@@ -89,6 +89,19 @@ const RECORD = `(() => {
     const { left, top, width, height } = element.getBoundingClientRect()
     return [left, top, width, height]
   }
+  const bubbleRect = element => {
+    const outer = rect(element)
+    if (!outer) return null
+    const bg = getComputedStyle(element).backgroundColor.trim().toLowerCase()
+    const child = element.firstElementChild
+    if (!child || (bg !== '' && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)')) return outer
+    const inner = rect(child)
+    const left = Math.max(outer[0], inner[0])
+    const top = Math.max(outer[1], inner[1])
+    const right = Math.min(outer[0] + outer[2], inner[0] + inner[2])
+    const bottom = Math.min(outer[1] + outer[3], inner[1] + inner[3])
+    return [left, top, Math.max(0, right - left), Math.max(0, bottom - top)]
+  }
   // The copies while they fade, otherwise the originals around the home input card.
   const pieces = () => {
     const copies = [...document.querySelectorAll('.dsh-fmm-chrome *')]
@@ -175,7 +188,7 @@ const RECORD = `(() => {
       queueHidden: [...document.querySelectorAll('[data-composer-seat] [data-submission-echo]')]
         .some(element => opacity(element) < 1),
       messages: [...document.querySelectorAll('[data-message-bubble]')]
-        .map(element => ({ opacity: opacity(element), rect: rect(element), text: letter(element) })),
+        .map(element => ({ opacity: opacity(element), rect: bubbleRect(element), text: letter(element) })),
       rows: [...document.querySelectorAll('[data-chat-flow-kind]')]
         .map(element => ({ id: idOf(element), rect: rect(element) }))
         .filter(row => row.rect[3] > 0).map(row => ({ id: row.id, top: row.rect[1] })),
