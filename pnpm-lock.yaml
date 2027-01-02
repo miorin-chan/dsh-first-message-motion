@@ -35,6 +35,9 @@ importers:
       '@miorin/dsh-plugin-test-kit':
         specifier: 0.1.2
         version: 0.1.2(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@miorin/dsh-web-drive':
+        specifier: 0.1.0
+        version: 0.1.0
       '@miorin/workbench-ui':
         specifier: 0.1.1
         version: 0.1.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -839,6 +842,15 @@ packages:
         optional: true
       react-dom:
         optional: true
+
+  '@miorin/dsh-web-drive@0.1.0':
+    resolution: {integrity: sha512-L6cNNgDXSZYeZTAZCJtMF0gUWp4LCJj7CMEqeJvzlbllASW9wP7eY1EqK2OBv8Uz6v4G5E0OWMl6lLKv0MvLNw==}
+    engines: {node: ^22.18.0 || >=24.11.0}
+    hasBin: true
+
+  '@miorin/vitrine-shots@0.1.0':
+    resolution: {integrity: sha512-DRm2NtggxWmy9OhUyF30p4dKk1dnL8W9BiEaCQP6Eye+JOZBESWrNQmeLJIAdIZJdxC1cAucgbZ7xJSBZ5A2Xw==}
+    engines: {node: ^22.18.0 || >=24.11.0}
 
   '@miorin/workbench-ui@0.1.1':
     resolution: {integrity: sha512-mZV4gzy9XYtUdIqiWm0A/FZShh5FtH/gtXNbFh9SqBLbqTgEXZUaqUZZpoUV0LMz4SYCsGecuZy3J+Hlzi+bFw==}
@@ -1904,6 +1916,12 @@ snapshots:
       jsdom: 26.1.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
+
+  '@miorin/dsh-web-drive@0.1.0':
+    dependencies:
+      '@miorin/vitrine-shots': 0.1.0
+
+  '@miorin/vitrine-shots@0.1.0': {}
 
   '@miorin/workbench-ui@0.1.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     optionalDependencies:

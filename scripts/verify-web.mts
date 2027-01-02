@@ -5,10 +5,20 @@ import { appendFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import {
-  clickControl, composer, fixtureText, openPackage, packageDetail, q, sendMessage, typeMessage,
-} from '../../../packages/dsh-plugin-shots/dist/index.js'
-import { runDisposableWebProfile, type DisposableWebProfileOptions } from '../../../tools/dsh-web-drive/lib/harness.mts'
-import { byLabel, dismissWelcomeNotice, type Page } from '../../../tools/dsh-web-drive/lib/page.mts'
+  byLabel,
+  clickControl,
+  composer,
+  dismissWelcomeNotice,
+  fixtureText,
+  openPackage,
+  packageDetail,
+  q,
+  runDisposableWebProfile,
+  sendMessage,
+  typeMessage,
+  type DisposableWebProfileOptions,
+  type Page,
+} from '@miorin/dsh-web-drive'
 
 type Rect = readonly [left: number, top: number, width: number, height: number]
 type Point = readonly [left: number, top: number]
