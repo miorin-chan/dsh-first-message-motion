@@ -12,7 +12,7 @@
  * DSH-internal shape: the `data-*` markers in `MARK` have no declared contract. When one
  * is missing the flight does not start or ends early, and the page looks as DSH ships it.
  */
-import { prefersReducedMotion } from '@miorin/dsh-client-micro-ui/media'
+import { prefersReducedMotion } from '@miorin/workbench-ui/media'
 import {
   advance, canCatchUp, catchUp, HOLD_MS, landed, mapBox, mix, progressOf, ramp, settle, TAKEOFF, type Box, type Clock,
 } from '../lib/motion.js'
